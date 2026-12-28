@@ -1,0 +1,330 @@
+//! Native layered tool window. Keep Windows callbacks free of Rust App borrows:
+//! Win32 can synchronously call the window procedure during another API call.
+use crate::{desktop::Desktop, draw::Dib};
+use std::cell::{Cell, RefCell};
+use tiny_skia::Pixmap;
+use windows::{
+    core::{w, Error, Result, PCWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{
+            DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW,
+        },
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+const CLASS: PCWSTR = w!("WindowsIsland.Rust.Overlay.1");
+pub const RAISE: u32 = WM_APP + 2;
+pub const ACTIVITY: u32 = WM_APP + 3;
+use island_sdk::{wire, Activity};
+#[derive(Clone, Copy)]
+pub struct Event {
+    pub msg: u32,
+    pub w: WPARAM,
+    pub l: LPARAM,
+}
+thread_local! {
+    static EVENTS:RefCell<Vec<Event>>=const{RefCell::new(Vec::new())};
+    static HAND:Cell<bool>=const{Cell::new(false)};
+    static ACCEPT:Cell<bool>=const{Cell::new(false)};
+    static INBOX:RefCell<Vec<Activity>>=const{RefCell::new(Vec::new())};
+}
+
+pub fn accept(enable: bool) {
+    ACCEPT.set(enable);
+    if !enable {
+        INBOX.with(|q| q.borrow_mut().clear());
+    }
+}
+pub fn drain() -> Vec<Activity> {
+    INBOX.with(|q| q.take())
+}
+
+// WM_COPYDATA is synchronous. Decode the bounded copy while it is valid,
+// store only owned Rust values, and wake the non-reentrant application loop.
+unsafe fn receive(hwnd: HWND, l: LPARAM) -> bool {
+    if !ACCEPT.get() || l.0 == 0 {
+        return false;
+    }
+    let data = &*(l.0 as *const COPYDATASTRUCT);
+    let len = data.cbData as usize;
+    if data.dwData != wire::TAG || len == 0 || len > wire::MAX_BYTES || data.lpData.is_null() {
+        return false;
+    }
+    let bytes = std::slice::from_raw_parts(data.lpData.cast::<u8>(), len);
+    let Ok(activity) = wire::decode(bytes) else {
+        return false;
+    };
+    INBOX.with(|q| {
+        let mut queue = q.borrow_mut();
+        if queue.len() >= 128 {
+            return false;
+        }
+        if queue.is_empty() && PostMessageW(hwnd, ACTIVITY, WPARAM(0), LPARAM(0)).is_err() {
+            return false;
+        }
+        queue.push(activity);
+        true
+    })
+}
+
+pub fn hand(enabled: bool) {
+    if HAND.replace(enabled) != enabled {
+        unsafe {
+            if let Ok(cursor) = LoadCursorW(None, if enabled { IDC_HAND } else { IDC_ARROW }) {
+                SetCursor(cursor);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_COPYDATA => return LRESULT(receive(hwnd, l) as isize),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR => {
+            if let Ok(cursor) = LoadCursorW(None, if HAND.get() { IDC_HAND } else { IDC_ARROW }) {
+                SetCursor(cursor);
+            }
+            return LRESULT(1);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        WM_TIMER
+        | WM_CLOSE
+        | WM_HOTKEY
+        | WM_LBUTTONDOWN
+        | WM_LBUTTONUP
+        | WM_RBUTTONUP
+        | WM_MOUSEWHEEL
+        | WM_MOUSEMOVE
+        | WM_CAPTURECHANGED
+        | WM_DISPLAYCHANGE
+        | WM_DPICHANGED
+        | WM_SETTINGCHANGE
+        | WM_POWERBROADCAST
+        | WM_APP..=0xffff => {
+            EVENTS.with(|events| {
+                let mut events = events.borrow_mut();
+                let duplicate = matches!(msg, WM_TIMER | WM_MOUSEMOVE)
+                    && events.last().is_some_and(|last| last.msg == msg);
+                if duplicate {
+                    events.pop();
+                }
+                events.push(Event { msg, w, l });
+            });
+            if msg == WM_POWERBROADCAST {
+                return LRESULT(1);
+            }
+            if matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE) {
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+pub fn events(out: &mut Vec<Event>) -> Result<bool> {
+    unsafe {
+        let mut msg = MSG::default();
+        let r = GetMessageW(&mut msg, None, 0, 0).0;
+        if r == 0 {
+            return Ok(false);
+        }
+        if r < 0 {
+            return Err(Error::from_win32());
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    EVENTS.with(|q| std::mem::swap(&mut *q.borrow_mut(), out));
+    Ok(true)
+}
+
+pub struct Window {
+    pub hwnd: HWND,
+    pub icon: HICON,
+    pub hotkey: bool,
+    pub visible: bool,
+    pub x: i32,
+    pub y: i32,
+    pub scale: f32,
+    pub width: f32,
+    pub height: f32,
+    interval: u32,
+    dib: Option<Dib>,
+    lock: HANDLE,
+}
+
+impl Window {
+    pub fn create() -> Result<Option<Self>> {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let lock = CreateMutexW(None, false, w!("Local\\WindowsIsland.Rust.Single.1"))?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                if let Ok(existing) = FindWindowW(CLASS, None) {
+                    let _ = PostMessageW(existing, RAISE, WPARAM(0), LPARAM(0));
+                }
+                let _ = CloseHandle(lock);
+                return Ok(None);
+            }
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            let icon = LoadIconW(instance, PCWSTR(1usize as *const u16))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
+            let class = WNDCLASSW {
+                hInstance: instance,
+                lpszClassName: CLASS,
+                lpfnWndProc: Some(window_proc),
+                hIcon: icon,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(Error::from_win32());
+            }
+            let hwnd = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                CLASS,
+                w!("Windows Island"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                instance,
+                None,
+            )?;
+            let hotkey = RegisterHotKey(
+                hwnd,
+                1,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                VK_SPACE.0.into(),
+            )
+            .is_ok();
+            Ok(Some(Self {
+                hwnd,
+                icon,
+                hotkey,
+                visible: false,
+                x: 0,
+                y: 0,
+                width: 0.,
+                height: 0.,
+                scale: 1.,
+                dib: None,
+                interval: 0,
+                lock,
+            }))
+        }
+    }
+
+    pub fn timer(&mut self, ms: u32) -> Result<()> {
+        if self.interval != ms {
+            if unsafe { SetTimer(self.hwnd, 1, ms, None) } == 0 {
+                return Err(Error::from_win32());
+            }
+            self.interval = ms;
+        }
+        Ok(())
+    }
+    pub fn show(&mut self, show: bool) {
+        if self.visible != show {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+            self.visible = show;
+        }
+    }
+    pub fn render(&mut self, desk: Desktop, pix: &Pixmap) -> Result<()> {
+        let w = pix.width();
+        let h = pix.height();
+        if self
+            .dib
+            .as_ref()
+            .is_none_or(|d| d.width != w || d.height != h)
+        {
+            self.dib = Some(Dib::new(w, h)?);
+        }
+        let dib = self.dib.as_mut().unwrap();
+        // The DIB and tiny-skia both store premultiplied alpha, with opposite RGB order.
+        for (target, src) in dib
+            .bytes()
+            .chunks_exact_mut(4)
+            .zip(pix.data().chunks_exact(4))
+        {
+            target.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+        }
+        self.x = desk.center - w as i32 / 2;
+        self.y = desk.top + (9. * desk.scale).round() as i32;
+        self.scale = desk.scale;
+        self.width = w as f32 / self.scale;
+        self.height = h as f32 / self.scale;
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            UpdateLayeredWindow(
+                self.hwnd,
+                None,
+                Some(&POINT {
+                    x: self.x,
+                    y: self.y,
+                }),
+                Some(&SIZE {
+                    cx: w as i32,
+                    cy: h as i32,
+                }),
+                dib.dc,
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )?;
+        }
+        Ok(())
+    }
+    pub fn cursor(&self) -> (f32, f32) {
+        let mut p = POINT::default();
+        if unsafe { GetCursorPos(&mut p) }.is_err() {
+            return (-1., -1.);
+        }
+        (
+            (p.x - self.x) as f32 / self.scale,
+            (p.y - self.y) as f32 / self.scale,
+        )
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if !self.visible || !(0.0..self.width).contains(&x) || !(0.0..self.height).contains(&y) {
+            return false;
+        }
+        let r = (self.height / 2.).min(30.).min(self.width / 2.);
+        let dx = x - x.clamp(r, self.width - r);
+        let dy = y - y.clamp(r, self.height - r);
+        dx * dx + dy * dy <= r * r
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            if self.hotkey {
+                let _ = UnregisterHotKey(self.hwnd, 1);
+            }
+            let _ = KillTimer(self.hwnd, 1);
+            let _ = DestroyWindow(self.hwnd);
+            let _ = CloseHandle(self.lock);
+        }
+    }
+}

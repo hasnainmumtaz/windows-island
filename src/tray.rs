@@ -1,0 +1,180 @@
+use std::mem::size_of;
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+const CALLBACK: u32 = WM_APP + 34;
+// The Windows SDK defines this as NIN_SELECT | NINF_KEY.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    TogglePanel,
+    ShowActivities,
+    Menu,
+    ToggleVisible,
+    TogglePin,
+    ToggleFullscreen,
+    ToggleVolume,
+    ToggleChat,
+    ToggleDev,
+    Exit,
+}
+
+/// The caller owns the window and the icon. Keep both valid for this lifetime.
+pub struct Tray {
+    data: NOTIFYICONDATAW,
+    taskbar_created: u32,
+    version_four: bool,
+}
+
+impl Tray {
+    pub fn new(hwnd: HWND, icon: HICON) -> Self {
+        let mut tip = [0; 128];
+        for (dst, unit) in tip.iter_mut().zip("Windows Island".encode_utf16()) {
+            *dst = unit;
+        }
+        let mut tray = Self {
+            data: NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
+                uCallbackMessage: CALLBACK,
+                hIcon: icon,
+                szTip: tip,
+                ..Default::default()
+            },
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            version_four: false,
+        };
+        tray.add();
+        tray
+    }
+
+    fn add(&mut self) {
+        // Explorer forgets the callback protocol as well as the icon on restart.
+        unsafe {
+            self.data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            self.version_four = Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+                && Shell_NotifyIconW(NIM_SETVERSION, &self.data).as_bool();
+        }
+    }
+
+    pub fn handle(&mut self, msg: u32, lparam: LPARAM) -> Option<Action> {
+        if msg == self.taskbar_created && msg != 0 {
+            self.add();
+        }
+        if msg != CALLBACK {
+            return None;
+        }
+        // Version 4 also supplies mouse messages. Only consume the semantic
+        // notifications on that protocol to avoid toggling twice per click.
+        match (self.version_four, lparam.0 as u32 & 0xffff) {
+            (true, NIN_SELECT | NIN_KEYSELECT) | (false, WM_LBUTTONUP) => Some(Action::TogglePanel),
+            (true, WM_CONTEXTMENU) | (false, WM_RBUTTONUP) => Some(Action::Menu),
+            _ => None,
+        }
+    }
+
+    pub fn menu(
+        &self,
+        visible: bool,
+        prefs: &crate::prefs::Preferences,
+        hotkey: bool,
+    ) -> Option<Action> {
+        let check = |on| if on { MF_CHECKED } else { MF_UNCHECKED };
+        let visibility = if visible {
+            w!("Hide &island")
+        } else {
+            w!("Show &island")
+        };
+        let items = [
+            (
+                Action::TogglePanel,
+                MF_STRING,
+                if hotkey {
+                    w!("Toggle &panel\tCtrl+Alt+Space")
+                } else {
+                    w!("Toggle &panel")
+                },
+            ),
+            (Action::ShowActivities, MF_STRING, w!("Open &activities")),
+            (Action::ToggleVisible, MF_STRING, visibility),
+            (Action::Menu, MF_SEPARATOR, PCWSTR::null()),
+            (
+                Action::TogglePin,
+                check(prefs.pinned),
+                w!("&Keep panel open"),
+            ),
+            (
+                Action::ToggleFullscreen,
+                check(prefs.hide_fullscreen),
+                w!("Hide in &full screen"),
+            ),
+            (
+                Action::ToggleVolume,
+                check(prefs.show_volume),
+                w!("Show &volume changes"),
+            ),
+            (
+                Action::ToggleChat,
+                check(prefs.track_chat),
+                w!("Track &ChatGPT replies"),
+            ),
+            (
+                Action::ToggleDev,
+                check(prefs.track_dev),
+                w!("Accept &developer activities"),
+            ),
+            (Action::Menu, MF_SEPARATOR, PCWSTR::null()),
+            (Action::Exit, MF_STRING, w!("E&xit Windows Island")),
+        ];
+        unsafe {
+            let mut cursor = POINT::default();
+            GetCursorPos(&mut cursor).ok()?;
+            let popup = Popup(CreatePopupMenu().ok()?);
+            for (index, &(_, flags, label)) in items.iter().enumerate() {
+                AppendMenuW(popup.0, flags, index + 1, label).ok()?;
+            }
+            let hwnd = self.data.hWnd;
+            // Without this pair, clicking outside a notification-area popup
+            // can leave it open or make the next invocation close immediately.
+            let _ = SetForegroundWindow(hwnd);
+            let id = TrackPopupMenu(
+                popup.0,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                cursor.x,
+                cursor.y,
+                0,
+                hwnd,
+                None,
+            );
+            let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let index = (id.0 as usize).checked_sub(1)?;
+            items.get(index).map(|item| item.0)
+        }
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+        }
+    }
+}
+
+struct Popup(HMENU);
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.0);
+        }
+    }
+}

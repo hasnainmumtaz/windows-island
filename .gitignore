@@ -1,0 +1,11 @@
+/target/
+*.exe
+*.pdb
+*.log
+.env
+.env.*
+**/island-settings.ini
+.vs/
+.idea/
+.DS_Store
+Thumbs.db

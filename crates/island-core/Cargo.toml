@@ -1,0 +1,9 @@
+[package]
+name = "island-core"
+version = "0.1.0"
+description = "Activity ordering, lifecycle and attention policy for a desktop island"
+edition = "2021"
+publish = false
+
+[dependencies]
+island-sdk = { path = "../island-sdk" }

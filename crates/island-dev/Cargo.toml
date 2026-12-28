@@ -1,0 +1,9 @@
+[package]
+name = "island-dev"
+version = "0.1.0"
+edition = "2021"
+description = "Build, test and local TCP activities for Windows Island"
+publish = false
+
+[dependencies]
+island-sdk = { path = "../island-sdk" }
