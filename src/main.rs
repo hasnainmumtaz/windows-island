@@ -4,7 +4,7 @@ mod appicon;
 mod board_ui;
 mod hub;
 mod prefs;
-use hub::{Hub, CHAT, MUSIC, ROWS, TIMER};
+use hub::{chat_key, Hub, MUSIC, ROWS, TIMER};
 use island_core::{Key, Kind, State};
 use prefs::Preferences;
 mod chat;
@@ -165,13 +165,11 @@ struct App {
     media: Media,
     track: Option<Arc<Track>>,
     watcher: Option<chat::Watcher>,
-    chat_status: Option<chat::Status>,
     chat_icon: Option<tiny_skia::Pixmap>,
     page: Page,
     open: bool,
     prefs: Preferences,
     hub: Hub,
-    last_chat: Option<chat::Status>,
     display_keys: Vec<Displayed>,
     display_detail: Option<Displayed>,
     rendered_lead: Option<Key>,
@@ -213,13 +211,11 @@ impl App {
             media: Media::new(),
             track: None,
             watcher: prefs.track_chat.then(chat::Watcher::start),
-            chat_status: None,
             chat_icon: None,
             page: Page::Focus,
             open: false,
             prefs,
             hub: Hub::default(),
-            last_chat: None,
             display_keys: Vec::new(),
             display_detail: None,
             rendered_lead: None,
@@ -251,7 +247,7 @@ impl App {
         } else if now < self.charge_until && self.info.battery.is_some() {
             Mode::Charge
         } else {
-            self.hub.mode(now)
+            self.hub.mode(now, self.chat_icon.is_some())
         }
     }
 
@@ -268,8 +264,11 @@ impl App {
     fn expand(&mut self) {
         if !self.hub.board.is_empty()
             && (self.hub.board.len() > 1
-                || self.hub.board.get(&CHAT).is_some()
-                || matches!(self.hub.mode(Instant::now()), Mode::Work | Mode::Group(_)))
+                || self.hub.visible_chats().next().is_some()
+                || matches!(
+                    self.hub.mode(Instant::now(), self.chat_icon.is_some()),
+                    Mode::Work | Mode::Group(_)
+                ))
         {
             self.show_board();
             return;
@@ -335,14 +334,12 @@ impl App {
             }
             Action::ToggleChat => {
                 self.prefs.track_chat = !self.prefs.track_chat;
-                self.hub.clear_chat();
-                self.last_chat = None;
+                self.hub.sync_chats(Vec::new(), Instant::now());
                 self.watcher = if self.watcher.is_some() {
                     None
                 } else {
                     Some(chat::Watcher::start())
                 };
-                self.chat_status = None;
             }
             _ => {}
         }
@@ -374,8 +371,7 @@ impl App {
         }
         if self.open
             && matches!(self.page, Page::Focus | Page::Media)
-            && self.chat_status.is_some()
-            && self.hub.board.get(&CHAT).is_some()
+            && self.hub.visible_chats().next().is_some()
             && y < 47.
             && (10.0..209.0).contains(&x)
         {
@@ -441,9 +437,6 @@ impl App {
         if key == TIMER {
             self.focus.reset();
         }
-        if key == CHAT {
-            self.last_chat = None;
-        }
         self.hub.board.remove(&key);
         if self.page == Page::Detail {
             self.page = Page::Activities;
@@ -454,10 +447,11 @@ impl App {
         match key {
             TIMER => self.page = Page::Focus,
             MUSIC => self.page = Page::Media,
-            CHAT => {
-                if self.last_chat.is_some_and(chat::Status::show) {
-                    if self.hub.board.get(&CHAT).is_some_and(|e| e.finished()) {
-                        self.dismiss(CHAT);
+            Key::Instance("chat", id) => {
+                let target = self.hub.visible_chats().find(|s| s.id == id);
+                if target.is_some_and(chat::Status::show) {
+                    if self.hub.board.get(&key).is_some_and(|e| e.finished()) {
+                        self.dismiss(key);
                     }
                     if !self.prefs.pinned {
                         self.close();
@@ -522,7 +516,17 @@ impl App {
                     }
                 }
             }
-            Button::ShowChat => self.choose(CHAT),
+            Button::ShowChat => {
+                let only = {
+                    let mut chats = self.hub.visible_chats();
+                    chats.next().filter(|_| chats.next().is_none())
+                };
+                if let Some(chat) = only {
+                    self.choose(chat_key(chat.id))
+                } else {
+                    self.show_board()
+                }
+            }
             Button::Close => self.close(),
             Button::Pin => self.action(Action::TogglePin),
             Button::Switch => {
@@ -629,7 +633,7 @@ impl App {
             }
             let desk = Desktop::read();
             if desk.scale != self.desk.scale {
-                self.chat_icon = self.chat_status.and_then(|s| s.icon(desk.scale));
+                self.chat_icon = self.hub.chat_icon(desk.scale);
             }
             if desk != self.desk || info != self.info {
                 self.dirty = true;
@@ -640,18 +644,15 @@ impl App {
         if now >= self.next_poll {
             self.next_poll = now + ms(120);
             self.fullscreen = self.prefs.hide_fullscreen && self.desk.fullscreen(win.hwnd);
-            let chat = self.watcher.as_ref().and_then(chat::Watcher::current);
-            if self.chat_status != chat {
-                // Keep the icon through the outgoing animation. Do not load
-                // the resource on each frame of the text highlight.
-                if let Some(status) = chat {
-                    self.chat_icon = status.icon(self.desk.scale);
+            let chats = self
+                .watcher
+                .as_ref()
+                .map(chat::Watcher::current)
+                .unwrap_or_default();
+            if self.hub.sync_chats(chats, now) {
+                if let Some(icon) = self.hub.chat_icon(self.desk.scale) {
+                    self.chat_icon = Some(icon);
                 }
-                self.chat_status = chat;
-                if chat.is_some() {
-                    self.last_chat = chat;
-                }
-                self.hub.set_chat(chat.map(|s| s.reply), now);
                 self.dirty = true;
             }
             let sound = self.volume.poll();
@@ -730,15 +731,15 @@ impl App {
             }
         }
         let wave = (mode == Mode::Music && self.track.as_ref().is_some_and(|s| s.playing))
-            || matches!(mode, Mode::Chat(chat::Reply::Generating))
-            || matches!(mode, Mode::Group(Glance::Chat(chat::Reply::Generating)))
+            || matches!(mode, Mode::Chat(b)|Mode::Group(Glance::Chat(b)) if b.active>0)
             || (mode == Mode::Group(Glance::Music)
                 && self.track.as_ref().is_some_and(|s| s.playing))
             || (self.open
                 && matches!(self.page, Page::Focus | Page::Media)
                 && self
-                    .chat_status
-                    .is_some_and(|s| s.reply == chat::Reply::Generating));
+                    .hub
+                    .visible_chats()
+                    .any(|s| s.reply == chat::Reply::Generating));
         if self.dirty || self.moving || (wave && now >= self.next_draw) {
             if self.page == Page::Activities && self.open {
                 self.display_keys = self
@@ -761,10 +762,6 @@ impl App {
                 now,
                 info: &self.info,
                 track: self.track.as_deref(),
-                reply: self
-                    .chat_status
-                    .filter(|_| self.hub.board.get(&CHAT).is_some())
-                    .map(|s| s.reply),
                 chat_icon: self.chat_icon.as_ref(),
                 focus: &self.focus,
                 sound: self.sound,

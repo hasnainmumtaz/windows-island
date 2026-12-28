@@ -34,7 +34,7 @@ If a check fails, the current app keeps running. Check `gh auth status`, access 
 
 | Activity | How to connect it | What you see |
 | --- | --- | --- |
-| ChatGPT | Use the Windows desktop app with **Track ChatGPT replies** enabled | Generating and Finished. Click the activity to return to ChatGPT. |
+| ChatGPT | Use the Windows desktop app with **Track ChatGPT replies** enabled | See how many replies are generating or finished. Select a chat row to return to its window. |
 | Builds and tests | Wrap the command in `island-dev` or publish from Rust | Running, elapsed time and exit status. The SDK can also supply progress. |
 | Local servers | Give `island-dev serve` one loopback port | Listening or Offline. Open a recognized HTTP preview from its detail view. |
 | Focus and media | Open Focus or start playback in a compatible Windows player | A countdown, media controls and system volume |
@@ -42,6 +42,16 @@ If a check fails, the current app keeps running. Check `gh auth status`, access 
 Click the **+N** badge to see concurrent work. Failures and new results get up to eight seconds of prominence. Scroll the activity list to page through it. **Clear done** removes successes and cancellations. Dismiss failures individually. A new update to the same ID replaces that row. The board retains up to 32 external activities in memory.
 
 ![Build detail with a progress bar and server detail showing a localhost port and the Open action](docs/images/details.png)
+
+## Parallel ChatGPT replies
+
+The compact island uses the ChatGPT icon when available. With several ChatGPT windows, the first count shows replies still generating. A checkmark counts completed replies. A separate **+N** counts other activities when the ChatGPT summary leads.
+
+![A single reply, three replies, a mixed state with two generating and one finished, and three completed replies beside the per-window activity list](docs/images/chats.png)
+
+Click the pill to expand **Activities**. Each monitored window gets a number when it first starts generating. The number stays with that window for this session. Click a row to focus its window, or use **×** to dismiss one completed reply. Closing a window removes its row. A new reply in the same window reuses its number.
+
+For independent tracking, keep each conversation in a separate ChatGPT desktop window with its composer accessible. The island cannot count hidden conversations sharing the same composer. Switching threads in a window can interrupt detection. Numbers identify windows, and do not reveal conversation titles.
 
 ## From your terminal
 

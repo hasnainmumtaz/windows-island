@@ -90,10 +90,37 @@ pub enum Page {
     Detail,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ChatBadge {
+    pub active: usize,
+    pub done: usize,
+    pub logo: bool,
+}
+
+impl ChatBadge {
+    pub fn total(self) -> usize {
+        self.active + self.done
+    }
+    pub fn mixed(self) -> bool {
+        self.active > 0 && self.done > 0
+    }
+    pub fn width(self) -> f32 {
+        let base = if self.total() <= 1 {
+            132.
+        } else if self.mixed() {
+            184.
+        } else {
+            146.
+        };
+        let digits = |n: usize| n.max(1).ilog10() as f32;
+        base + 8. * (digits(self.active) + digits(self.done)) + if self.logo { 0. } else { 35. }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Glance {
     Idle,
-    Chat(crate::chat::Reply),
+    Chat(ChatBadge),
     Music,
     Timer,
     Work,
@@ -116,7 +143,7 @@ pub enum Mode {
     Idle,
     Work,
     Group(Glance),
-    Chat(crate::chat::Reply),
+    Chat(ChatBadge),
     Sound,
     Music,
     Timer,
@@ -133,7 +160,7 @@ impl Mode {
                 let (w, h) = g.face().size();
                 (w + 42., h)
             }
-            Self::Chat(_) => (194., 40.),
+            Self::Chat(b) => (b.width(), 40.),
             Self::Music => (222., 40.),
             Self::Timer => (157., 40.),
             Self::Charge => (180., 40.),
@@ -277,11 +304,13 @@ impl Motion {
         if self.to == mode {
             return;
         }
-        if matches!(
-            (self.to, mode),
-            (Mode::Chat(_), Mode::Chat(_))
-                | (Mode::Group(Glance::Chat(_)), Mode::Group(Glance::Chat(_)))
-        ) {
+        if self.to.size() == mode.size()
+            && matches!(
+                (self.to, mode),
+                (Mode::Chat(_), Mode::Chat(_))
+                    | (Mode::Group(Glance::Chat(_)), Mode::Group(Glance::Chat(_)))
+            )
+        {
             // Only the caption changes. Keep the product icon in place.
             *self = Self::new(mode, now);
             return;

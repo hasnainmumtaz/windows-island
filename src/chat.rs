@@ -17,6 +17,8 @@ enum Reading {
     Unknown,
     Busy,
     Idle,
+    // An idle composer found after the cached UIA parent disappeared.
+    FreshIdle,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -27,10 +29,21 @@ pub enum Reply {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct Status {
+    /// Session-local window number. No titles, prompts or conversation IDs.
+    pub id: u64,
     pub reply: Reply,
     window: isize,
 }
 impl Status {
+    #[cfg(test)]
+    pub fn sample(id: u64, reply: Reply) -> Self {
+        Self {
+            id,
+            reply,
+            window: 0,
+        }
+    }
+
     pub fn icon(self, scale: f32) -> Option<tiny_skia::Pixmap> {
         crate::appicon::load(HWND(self.window as *mut _), (20. * scale).round() as i32)
     }
@@ -160,7 +173,13 @@ impl Detector {
         if result != Reading::Unknown {
             self.groups.insert(key, group);
         }
-        result
+        // A different chat may now occupy this window. Idle is a completion
+        // signal only when sampled on the same cached composer as Stop.
+        if result == Reading::Idle {
+            Reading::FreshIdle
+        } else {
+            result
+        }
     }
 }
 
@@ -170,7 +189,7 @@ impl Detector {
 struct Cycle {
     last_busy: Option<Instant>,
     idle_seen: bool,
-    finished: Option<Instant>,
+    finished: bool,
 }
 impl Cycle {
     fn step(&mut self, now: Instant, reading: Reading) -> Option<Reply> {
@@ -185,24 +204,33 @@ impl Cycle {
             Reading::Busy => {
                 self.last_busy = Some(now);
                 self.idle_seen = false;
-                self.finished = None;
+                self.finished = false;
             }
             Reading::Idle if self.last_busy.is_some() => {
                 if self.idle_seen {
                     self.last_busy = None;
-                    self.finished = Some(now);
+                    self.finished = true;
                 }
                 self.idle_seen = true;
+            }
+            Reading::FreshIdle => {
+                self.last_busy = None;
+                self.idle_seen = false;
             }
             Reading::Unknown => self.idle_seen = false,
             Reading::Idle => {}
         }
-        if self.last_busy.is_some() {
-            Some(Reply::Generating)
-        } else if self
-            .finished
-            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(8))
+        self.reply(now)
+    }
+
+    fn reply(&self, now: Instant) -> Option<Reply> {
+        if self
+            .last_busy
+            .is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_secs(3))
         {
+            Some(Reply::Generating)
+        } else if self.finished {
+            // The board decides when to stop highlighting or dismiss a result.
             Some(Reply::Finished)
         } else {
             None
@@ -210,7 +238,47 @@ impl Cycle {
     }
 }
 
-type Shared = Arc<Mutex<(Option<Status>, Instant)>>;
+#[derive(Default)]
+struct Tracker {
+    serial: u64,
+    windows: HashMap<isize, (u64, Cycle)>,
+}
+
+impl Tracker {
+    fn retain(&mut self, alive: &[HWND]) {
+        self.windows
+            .retain(|key, _| alive.iter().any(|w| w.0 as isize == *key));
+    }
+
+    fn record(&mut self, window: isize, reading: Reading, now: Instant) {
+        if reading == Reading::Busy && !self.windows.contains_key(&window) {
+            self.serial += 1;
+            self.windows.insert(window, (self.serial, Cycle::default()));
+        }
+        if let Some((_, cycle)) = self.windows.get_mut(&window) {
+            cycle.step(now, reading);
+        }
+    }
+
+    fn snapshot(&self, now: Instant) -> Vec<Status> {
+        let mut values: Vec<_> = self
+            .windows
+            .iter()
+            .filter_map(|(&window, (id, cycle))| {
+                Some(Status {
+                    id: *id,
+                    window,
+                    reply: cycle.reply(now)?,
+                })
+            })
+            .collect();
+        // EnumWindows follows z-order. Activating a window must not renumber it.
+        values.sort_unstable_by_key(|s| s.id);
+        values
+    }
+}
+
+type Shared = Arc<Mutex<Tracker>>;
 pub struct Watcher {
     shared: Shared,
     // Dropping the watcher disconnects this channel and wakes the worker.
@@ -218,7 +286,7 @@ pub struct Watcher {
 }
 impl Watcher {
     pub fn start() -> Self {
-        let shared = Arc::new(Mutex::new((None, Instant::now())));
+        let shared = Arc::new(Mutex::new(Tracker::default()));
         let out = shared.clone();
         let (tx, rx) = mpsc::channel();
         let _ = thread::Builder::new()
@@ -235,13 +303,11 @@ impl Watcher {
         }
     }
 
-    pub fn current(&self) -> Option<Status> {
-        let (value, sampled) = *self.shared.lock().ok()?;
-        if sampled.elapsed() < Duration::from_secs(4) {
-            value
-        } else {
-            None
-        }
+    pub fn current(&self) -> Vec<Status> {
+        self.shared
+            .lock()
+            .map(|rows| rows.snapshot(Instant::now()))
+            .unwrap_or_default()
     }
 }
 
@@ -249,25 +315,20 @@ fn watch(out: Shared, rx: mpsc::Receiver<()>) {
     let Ok(mut detector) = Detector::new() else {
         return;
     };
-    let mut cycles = HashMap::<isize, Cycle>::new();
     loop {
         let windows = presence::chat_windows();
         let alive = |key: &isize| windows.iter().any(|w| w.0 as isize == *key);
         detector.groups.retain(|k, _| alive(k));
-        cycles.retain(|k, _| alive(k));
-        let mut status = None;
-        for &hwnd in &windows {
-            let key = hwnd.0 as isize;
-            let reading = detector.read(hwnd);
-            let reply = cycles.entry(key).or_default().step(Instant::now(), reading);
-            if let Some(reply) = reply {
-                if status.is_none() || reply == Reply::Generating {
-                    status = Some(Status { window: key, reply });
-                }
-            }
+        if let Ok(mut rows) = out.lock() {
+            rows.retain(&windows);
         }
-        if let Ok(mut current) = out.lock() {
-            *current = (status, Instant::now());
+        for &hwnd in &windows {
+            // UIA can block. Never hold the snapshot lock during a COM call,
+            // and let each window's busy signal expire independently.
+            let reading = detector.read(hwnd);
+            if let Ok(mut rows) = out.lock() {
+                rows.record(hwnd.0 as isize, reading, Instant::now());
+            }
         }
         let delay = if windows.is_empty() {
             1600
@@ -299,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn debounce_and_expire() {
+    fn debounce_and_retain_completion() {
         let mut c = Cycle::default();
         let t = Instant::now();
         let mut step = |ms, r| c.step(t + Duration::from_millis(ms), r);
@@ -310,7 +371,48 @@ mod tests {
         assert_eq!(step(1200, Busy), Some(Reply::Generating));
         assert_eq!(step(1600, Idle), Some(Reply::Generating));
         assert_eq!(step(2000, Idle), Some(Reply::Finished));
-        assert_eq!(step(10001, Idle), None);
+        assert_eq!(step(10001, Idle), Some(Reply::Finished));
+        assert_eq!(step(10500, Busy), Some(Reply::Generating));
+    }
+
+    #[test]
+    fn concurrent_windows_finish_and_restart_independently() {
+        use Reading::*;
+        let now = Instant::now();
+        let mut tracker = Tracker::default();
+        tracker.record(77, FreshIdle, now); // Idle windows consume no IDs.
+        tracker.record(42, Busy, now);
+        tracker.record(10, Busy, now);
+        let rows = tracker.snapshot(now);
+        assert_eq!(
+            rows.iter().map(|s| (s.id, s.window)).collect::<Vec<_>>(),
+            [(1, 42), (2, 10)]
+        );
+        tracker.record(10, Idle, now);
+        tracker.record(42, Busy, now);
+        tracker.record(10, Idle, now);
+        let rows = tracker.snapshot(now);
+        assert_eq!(rows[0].reply, Reply::Generating);
+        assert_eq!(rows[1].reply, Reply::Finished);
+        let later = now + Duration::from_secs(30);
+        assert_eq!(tracker.snapshot(later), vec![rows[1]]);
+        tracker.record(10, Busy, later);
+        let rows = tracker.snapshot(later);
+        assert_eq!((rows[0].id, rows[0].reply), (2, Reply::Generating));
+        tracker.retain(&[HWND(42usize as _)]);
+        assert!(tracker.snapshot(later).is_empty());
+        tracker.record(10, Busy, later);
+        assert_eq!(tracker.snapshot(later)[0].id, 3);
+    }
+
+    #[test]
+    fn replacing_the_composer_cannot_finish_the_previous_chat() {
+        let mut c = Cycle::default();
+        let t = Instant::now();
+        c.step(t, Reading::Busy);
+        c.step(t, Reading::Idle);
+        assert_eq!(c.step(t, Reading::FreshIdle), None);
+        assert_eq!(c.step(t, Reading::Idle), None);
     }
 
     #[test]
@@ -330,7 +432,11 @@ mod tests {
         let watcher = Watcher::start();
         for _ in 0..28 {
             thread::sleep(Duration::from_millis(250));
-            if let Some(status) = watcher.current().filter(|s| s.reply == Reply::Generating) {
+            if let Some(status) = watcher
+                .current()
+                .into_iter()
+                .find(|s| s.reply == Reply::Generating)
+            {
                 for side in [20, 28, 40] {
                     let image = status
                         .icon(side as f32 / 20.)

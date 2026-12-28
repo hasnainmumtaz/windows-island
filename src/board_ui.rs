@@ -1,7 +1,7 @@
 //! Shared compact and expanded presentations for all activity providers.
 use crate::{
     draw::{Canvas, Face::*},
-    hub::{CHAT, MUSIC, ROWS, TIMER},
+    hub::{is_chat, MUSIC, ROWS, TIMER},
     icons::*,
     model::{Button, Mode, Page, Phase},
     ui::View,
@@ -15,7 +15,7 @@ const CORAL: u32 = 0xff897f;
 const SKY: u32 = 0x8fc4ff;
 
 fn state(e: &Entry, v: &View) -> (&'static str, u32) {
-    if e.key == CHAT {
+    if is_chat(&e.key) {
         return if e.finished() {
             ("Finished", WHITE)
         } else {
@@ -79,8 +79,12 @@ fn age_text(secs: u64) -> String {
     }
 }
 fn subtitle(e: &Entry, v: &View) -> String {
-    if e.key == CHAT {
-        return "Desktop app".into();
+    if is_chat(&e.key) {
+        return if e.finished() {
+            format!("Took {}", elapsed(e, v))
+        } else {
+            format!("Running for {}", elapsed(e, v))
+        };
     }
     if e.key == TIMER {
         return v.focus.time();
@@ -110,7 +114,7 @@ fn glyph(c: &mut Canvas, v: &View, e: &Entry, x: f32, y: f32) {
         ACCENT => 0x322517,
         _ => 0x242428,
     };
-    if e.key == CHAT {
+    if is_chat(&e.key) {
         if let Some(mark) = v.chat_icon {
             let dx = (x * c.scale - mark.width() as f32 / 2.).round() as i32;
             let dy = (y * c.scale - mark.height() as f32 / 2.).round() as i32;
@@ -242,11 +246,15 @@ pub fn work(c: &mut Canvas, v: &View) {
 pub fn count(c: &mut Canvas, v: &View, base: Mode) {
     let (w, h) = base.size();
     let cy = h / 2.;
-    let n = v
-        .hub
-        .board
-        .len()
-        .saturating_sub(usize::from(base != Mode::Idle));
+    let shown = match base {
+        Mode::Chat(b) => b.total(),
+        Mode::Idle => 0,
+        _ => 1,
+    };
+    let n = v.hub.board.len().saturating_sub(shown);
+    if n == 0 {
+        return;
+    }
     let ink = if v.hub.board.any_attention() {
         CORAL
     } else {
@@ -374,7 +382,14 @@ pub fn list(c: &mut Canvas, v: &View) {
             c.rect(10., y - 23., 352., 46., 13., 0x202023);
         }
         glyph(c, v, e, 36., y);
-        c.label(&e.event.title, 62., y - 8.8, 173., 14., Bold, WHITE, false);
+        let fallback;
+        let title = if is_chat(&e.key) && v.chat_icon.is_none() {
+            fallback = format!("ChatGPT  ·  {}", e.event.title);
+            &fallback
+        } else {
+            &e.event.title
+        };
+        c.label(title, 62., y - 8.8, 173., 14., Bold, WHITE, false);
         c.label(&subtitle(e, v), 62., y + 9., 173., 12., Body, DIM, false);
         c.label(name, 234., y - 0.6, 86., 12.5, Bold, ink, true);
         if e.dismissible() {

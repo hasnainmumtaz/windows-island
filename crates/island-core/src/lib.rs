@@ -10,6 +10,8 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     Local(&'static str),
+    /// Distinct instances of a host-owned source, such as desktop windows.
+    Instance(&'static str, u64),
     Tool(String),
 }
 
@@ -116,7 +118,7 @@ impl Board {
             .retain(|e| !matches!(e.event.state, State::Succeeded | State::Cancelled))
     }
     pub fn clear_tools(&mut self) {
-        self.entries.retain(|e| matches!(e.key, Key::Local(_)))
+        self.entries.retain(|e| !matches!(e.key, Key::Tool(_)))
     }
     /// Existing IDs always update in place. At capacity, evict successes and
     /// cancellations first, then ready entries, then running, waiting and failed
@@ -127,6 +129,16 @@ impl Board {
     }
     pub fn local(&mut self, name: &'static str, event: Activity, now: Instant) -> bool {
         self.apply(Key::Local(name), event, now)
+    }
+
+    pub fn instance(
+        &mut self,
+        source: &'static str,
+        id: u64,
+        event: Activity,
+        now: Instant,
+    ) -> bool {
+        self.apply(Key::Instance(source, id), event, now)
     }
 
     fn apply(&mut self, key: Key, event: Activity, now: Instant) -> bool {
@@ -240,6 +252,20 @@ mod tests {
         b.clear_completed();
         assert_eq!(b.len(), 1);
     }
+    #[test]
+    fn local_instances_are_distinct_from_publishers() {
+        let mut b = Board::new();
+        let t = Instant::now();
+        b.instance("chat", 1, job("chat.1", State::Running), t);
+        b.instance("chat", 2, job("chat.2", State::Succeeded), t);
+        b.publish(job("chat.1", State::Failed), t);
+        assert_eq!(b.len(), 3);
+        b.clear_tools();
+        assert_eq!(b.len(), 2);
+        b.clear_completed();
+        assert_eq!(b.lead(t).unwrap().key, Key::Instance("chat", 1));
+    }
+
     #[test]
     fn keys_are_namespaced_and_removals_idempotent() {
         let mut b = Board::new();

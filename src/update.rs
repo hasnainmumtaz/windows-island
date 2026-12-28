@@ -79,7 +79,7 @@ fn busy(board: &Board, phase: Phase, now: Instant) -> bool {
             return e.changed_ago(now) < QUIET;
         }
         match e.key {
-            Key::Local(_) => true,
+            Key::Local(_) | Key::Instance(_, _) => true,
             Key::Tool(_) => {
                 e.event.kind != Kind::Server
                     && matches!(e.event.state, State::Running | State::Waiting)

@@ -81,7 +81,7 @@ fn native_window_lifecycle() {
         let compact = rect(hwnd);
         let width = compact.right - compact.left;
         let height = compact.bottom - compact.top;
-        assert!(width >= px(152.) && width <= px(280.));
+        assert!(width >= px(132.) && width <= px(280.));
         assert!((px(37.)..=px(41.)).contains(&height));
         assert!(((compact.left + compact.right) - GetSystemMetrics(SM_CXSCREEN)).abs() < 3);
         println!(

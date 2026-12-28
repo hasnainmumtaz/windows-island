@@ -1,7 +1,6 @@
 //! All geometry is in 96-DPI logical pixels. The window and hit map use
 //! the same interpolated bounds as the painted capsule.
 use crate::{
-    chat::Reply,
     desktop::Info,
     draw::{round_path, Canvas, Face::*, TextCache},
     icons::*,
@@ -15,7 +14,6 @@ pub struct View<'a> {
     pub hub: &'a crate::hub::Hub,
     pub now: std::time::Instant,
     pub chat_icon: Option<&'a Pixmap>,
-    pub reply: Option<Reply>,
     pub info: &'a Info,
     pub track: Option<&'a Track>,
     pub focus: &'a Focus,
@@ -192,15 +190,18 @@ fn compact(c: &mut Canvas, v: &View, mode: Mode) {
     }
 }
 
-fn chat_badge(c: &mut Canvas, v: &View, reply: Reply, panel: bool) {
+fn chat_badge(c: &mut Canvas, v: &View, b: ChatBadge, panel: bool) {
     let cy = if panel { 26. } else { 20. };
     let left = if panel { 20. } else { 14. };
-    let busy = reply == Reply::Generating;
+    let size = if panel { 13. } else { 14. };
+    let many = b.total() > 1;
+    let mixed = b.mixed();
+    let mark = v.chat_icon;
+    let right = if panel { 199. } else { b.width() - 14. };
     if panel && v.hover == Button::ShowChat {
         c.rect(11., 10., 197., 32., 16., 0x272727);
     }
-
-    if let Some(mark) = v.chat_icon {
+    let text = if let Some(mark) = mark {
         let x = (left * c.scale).round() as i32;
         let y = (cy * c.scale - mark.height() as f32 / 2.).round() as i32;
         c.pix.draw_pixmap(
@@ -211,40 +212,86 @@ fn chat_badge(c: &mut Canvas, v: &View, reply: Reply, panel: bool) {
             Transform::identity(),
             None,
         );
-    }
-    // The label remains self-contained if an updated app has no readable icon.
-    let offset = if v.chat_icon.is_some() { 0. } else { -14. };
-    let title = left + 29. + offset;
-    let text = title + if panel { 61. } else { 66. };
-    let size = if panel { 13. } else { 14. };
-    c.label("ChatGPT", title, cy - 0.6, 61., size, Bold, 0xffffff, false);
-    if busy {
-        // A narrow sweep across the status only. The app mark never moves.
+        left + 29.
+    } else {
+        c.label("ChatGPT", left, cy - 0.6, 60., size, Bold, WHITE, false);
+        left + if panel { 60. } else { 64. }
+    };
+    let count = |n: usize| {
+        if n > 99 {
+            "99+".to_owned()
+        } else {
+            n.to_string()
+        }
+    };
+    let compact = panel && (mark.is_none() || b.total() > 99);
+    let label = match (b.active, many) {
+        (0, false) => "Finished".to_owned(),
+        (0, true) => format!("{} finished", count(b.done)),
+        (_, false) => "Generating".to_owned(),
+        (_, true) if compact => format!("{} active", count(b.active)),
+        (_, true) => format!("{} generating", count(b.active)),
+    };
+    let tail = if mixed {
+        if b.done > 9 {
+            54.
+        } else {
+            42.
+        }
+    } else if b.active == 0 || panel {
+        21.
+    } else {
+        0.
+    };
+    let width = right - text - tail;
+    if b.active > 0 {
+        // Only the caption shimmers, keeping the app mark and completed count still.
         let center = (v.elapsed / 2.1).fract() * 1.85 - 0.45;
-        c.label_ink("Generating", text, cy - 0.6, 77., size, Body, false, |u| {
+        c.label_ink(&label, text, cy - 0.6, width, size, Body, false, |u| {
             let s = (1. - (u - center).abs() / 0.35).max(0.);
-            blend(0xb0b0b0, 0xffffff, s * s * (3. - 2. * s))
+            blend(0xbebebe, 0xffffff, s * s * (3. - 2. * s))
         });
     } else {
-        c.label("Finished", text, cy - 0.6, 59., size, Body, 0xd5d5d5, false);
+        c.label(&label, text, cy - 0.6, width, size, Body, 0xe6e6e6, false);
     }
-    if !busy && (!panel || v.hover != Button::ShowChat) {
-        let x = if panel { 187. } else { 175. };
+    if b.done > 0 {
+        let x = if mixed {
+            right - tail + 16.
+        } else {
+            right - 5.
+        };
+        if mixed {
+            c.rect(right - tail + 2., cy - 7., 1., 14., 0.5, 0x444445);
+            c.label(
+                &count(b.done),
+                x + 9.,
+                cy - 0.6,
+                tail - 23.,
+                13.,
+                Bold,
+                WHITE,
+                false,
+            );
+        }
         c.line(
             &[(x - 5., cy), (x - 1.4, cy + 3.4), (x + 5., cy - 3.7)],
             1.7,
-            0xffffff,
+            WHITE,
         );
     } else if panel {
-        c.line(&[(188., 30.), (196., 22.)], 1.45, 0xc5c5c5);
-        c.line(&[(189., 22.), (196., 22.), (196., 29.)], 1.45, 0xc5c5c5);
+        if many {
+            c.line(&[(189., 22.), (193., 26.), (189., 30.)], 1.6, LIGHT);
+        } else {
+            c.line(&[(188., 30.), (196., 22.)], 1.45, LIGHT);
+            c.line(&[(189., 22.), (196., 22.), (196., 29.)], 1.45, LIGHT);
+        }
     }
 }
 
 fn panel(c: &mut Canvas, v: &View, page: Page) {
     if matches!(page, Page::Activities | Page::Detail) {
         crate::board_ui::heading(c, v, page);
-    } else if let Some(reply) = v.reply {
+    } else if let Some(reply) = v.hub.badge(v.chat_icon.is_some()) {
         chat_badge(c, v, reply, true);
     } else {
         c.label(&v.info.time, 21., 25., 65., 14., Bold, WHITE, false);

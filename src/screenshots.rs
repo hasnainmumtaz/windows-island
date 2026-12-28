@@ -2,7 +2,7 @@
 //! No screen capture, real clock, current media, notifications or conversation text.
 use crate::{
     appicon,
-    chat::Reply,
+    chat::{Reply, Status},
     desktop::Info,
     draw::TextCache,
     hub::Hub,
@@ -88,12 +88,11 @@ fn render_docs() {
     let icon = presence::chat_windows()
         .first()
         .and_then(|&hwnd| appicon::load(hwnd, 40));
-    let mut draw = |hub: &Hub, mode: Mode, reply: Option<Reply>| {
+    let mut draw = |hub: &Hub, mode: Mode| {
         let view = View {
             hub,
             now,
             chat_icon: icon.as_ref(),
-            reply,
             info: &info,
             track: None,
             focus: &focus,
@@ -118,7 +117,7 @@ fn render_docs() {
             .detail("Bundling assets"),
         ago(14),
     );
-    hub.set_chat(Some(Reply::Generating), ago(10));
+    hub.sync_chats(vec![Status::sample(1, Reply::Generating)], ago(10));
     hub.board.publish(preview, ago(3));
     hub.board.publish(
         Activity::new("api.tests", "API tests", Kind::Test)
@@ -128,33 +127,66 @@ fn render_docs() {
     );
 
     let mut overview = backdrop(856, 424);
-    let compact = draw(&hub, hub.mode(now), Some(Reply::Generating));
-    let list = draw(&hub, Mode::Panel(Page::Activities), Some(Reply::Generating));
+    let compact = draw(&hub, hub.mode(now, icon.is_some()));
+    let list = draw(&hub, Mode::Panel(Page::Activities));
     place(&mut overview, &compact, 222, 34);
     place(&mut overview, &list, 222, 94);
     let mut chat = Hub::default();
     for (r, y) in [(Reply::Generating, 43), (Reply::Finished, 109)] {
-        chat.set_chat(Some(r), now);
-        place(&mut overview, &draw(&chat, chat.mode(now), Some(r)), 634, y);
+        chat.sync_chats(vec![Status::sample(1, r)], now);
+        place(
+            &mut overview,
+            &draw(&chat, chat.mode(now, icon.is_some())),
+            634,
+            y,
+        );
     }
     let mut timer = Hub::default();
     timer.set_timer(&focus, now);
     place(
         &mut overview,
-        &draw(&timer, Mode::Panel(Page::Focus), None),
+        &draw(&timer, Mode::Panel(Page::Focus)),
         634,
         186,
     );
     overview.save_png(dir.join("overview.png")).unwrap();
+    let mut multi = backdrop(856, 372);
+    let mut row = backdrop(606, 92);
+    let mut chats = Hub::default();
+    let active = |id| Status::sample(id, Reply::Generating);
+    let done = |id| Status::sample(id, Reply::Finished);
+    chats.sync_chats(vec![active(1)], ago(50));
+    let one = draw(&chats, chats.mode(now, icon.is_some()));
+    place(&mut multi, &one, 218, 40);
+    place(&mut row, &one, 101, 24);
+    chats.sync_chats(vec![active(1), active(2)], ago(32));
+    chats.sync_chats(vec![active(1), active(2), active(3)], ago(24));
+    let three = draw(&chats, chats.mode(now, icon.is_some()));
+    place(&mut multi, &three, 218, 118);
+    place(&mut row, &three, 285, 24);
+    chats.sync_chats(vec![active(1), done(2), active(3)], ago(2));
+    let mixed = draw(&chats, chats.mode(now, icon.is_some()));
+    place(&mut multi, &mixed, 218, 196);
+    place(&mut row, &mixed, 478, 24);
+    row.save_png(dir.join("chat-strip.png")).unwrap();
+    place(
+        &mut multi,
+        &draw(&chats, Mode::Panel(Page::Activities)),
+        619,
+        35,
+    );
+    chats.sync_chats(vec![done(1), done(2), done(3)], now);
+    place(
+        &mut multi,
+        &draw(&chats, chats.mode(now, icon.is_some())),
+        218,
+        274,
+    );
+    multi.save_png(dir.join("chats.png")).unwrap();
     let mut details = backdrop(856, 366);
     for (id, x) in [("checkout.build", 222), ("store.preview", 634)] {
         hub.selected = Some(Key::Tool(id.into()));
-        place(
-            &mut details,
-            &draw(&hub, Mode::Panel(Page::Detail), None),
-            x,
-            32,
-        );
+        place(&mut details, &draw(&hub, Mode::Panel(Page::Detail)), x, 32);
     }
     details.save_png(dir.join("details.png")).unwrap();
 }

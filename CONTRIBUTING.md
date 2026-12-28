@@ -41,11 +41,11 @@ cargo test --locked --bin windows-island chat:: -- --ignored --test-threads=1
 
 ### Update the screenshots
 
-The [screenshot test](src/screenshots.rs) uses fixed sample data and the same Rust painting functions as the real window. It writes PNGs to `target/screenshots`. Keep the ChatGPT Windows app open to include its installed icon. The test does not capture the desktop. Inspect both images before copying.
+The [screenshot test](src/screenshots.rs) uses fixed sample data and the same Rust painting functions as the real window. It writes PNGs to `target/screenshots`. Keep the ChatGPT Windows app open to include its installed icon. The test does not capture the desktop. Inspect the images before copying.
 
 ```powershell
 cargo test --locked --bin windows-island screenshots::render_docs -- --ignored --exact
-Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png -Destination .\docs\images -Force
+Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png -Destination .\docs\images -Force
 ```
 
 ## Package and release
