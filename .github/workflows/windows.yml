@@ -44,7 +44,8 @@ jobs:
         shell: pwsh
         run: ./tests/release-gate.ps1
       - name: Detect reply changes in synthetic ChatGPT windows
-        run: cargo test --locked --bin windows-island chat::native_test:: -- --ignored --test-threads=1
+        run: |
+          cargo test --locked --bin windows-island chat::native_test:: -- --ignored --test-threads=1
       - run: cargo build --locked --workspace --release
       - name: Package portable binaries
         shell: pwsh
