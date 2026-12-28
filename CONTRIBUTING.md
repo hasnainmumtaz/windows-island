@@ -76,11 +76,27 @@ git tag -a "v$version" -m "Windows Island $version"
 git push origin "v$version"
 ```
 
-Check the release ZIP and its SHA256 file in [Releases](https://github.com/hasnainmumtaz/windows-island/releases). The ZIP contains only **Windows Island.exe** and **island-dev.exe**. A checksum detects a corrupted download. These executables are unsigned.
+Tags create a **draft** only. The workflow requires a merged PR on each branch, identical main and stable source trees, the exact main commit and a passing main push build. Keep the repository private. The same checks run on the signing machine. Verify the root version, the trusted signing scripts and the publisher key against your reviewed checkout before continuing.
+
+### Sign and publish
+
+Use PowerShell 7.3 or later on the signing machine. Its Windows profile holds the non-exportable P-256 key `WindowsIsland.Release.P256.v1`. The repository and Actions runners receive only the public key. Preserve the profile. Before changing machines, ship a reviewed transition release signed by the current key containing the new public key. If the key is lost, distribute a verified manual upgrade through a separately trusted channel.
+
+Download the tag run’s **windows-x64** artifact into a clean folder. Verify the final ZIP using the previous updater and the current package checks. Compute the ZIP’s SHA-256 locally. Supply that value from the reviewed artifact, independently of the draft. From a clean checkout of the tag, run the following commands with the artifact path and release tag set for this build.
+
+```powershell
+./scripts/publish-release.ps1 -SelfTest
+$expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $artifactZip).Hash
+./scripts/publish-release.ps1 -Tag $tag -ExpectedSha256 $expected
+```
+
+The script checks both branches, the tag, CI and the draft. It signs the exact ASCII checksum line (lowercase digest, two spaces, versioned ZIP filename, LF) with ECDSA P-256 and SHA-256. The signature is a 64-byte IEEE P1363 file named after the ZIP with a `.sig` suffix. It uploads the signature and checks all three asset digests before publishing. If interrupted, inspect the draft and its assets before starting over. Never publish a draft manually without verifying its signature.
+
+Immutable releases lock published assets. Correct a mistake with a higher version. No automatic update client through v0.6.1 can enforce this new key on its first upgrade. For that transition verify the artifact independently.
 
 ## Test the updater
 
-The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. With GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.
+The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. After the first signed release, with GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.
 
 ```powershell
 cargo test --locked --bin windows-island update::install::tests::private_package -- --ignored --exact --nocapture

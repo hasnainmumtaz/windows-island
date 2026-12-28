@@ -110,6 +110,7 @@ impl Tray {
         &self,
         visible: bool,
         prefs: &crate::prefs::Preferences,
+        session_only: bool,
         hotkey: bool,
         updates: &crate::update::Updates,
     ) -> Option<Action> {
@@ -208,6 +209,17 @@ impl Tray {
             let mut cursor = POINT::default();
             GetCursorPos(&mut cursor).ok()?;
             let popup = Popup(CreatePopupMenu().ok()?);
+            if session_only {
+                // Visible even if Windows suppresses balloon notifications.
+                AppendMenuW(
+                    popup.0,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    w!("Settings changes apply to this session only"),
+                )
+                .ok()?;
+                AppendMenuW(popup.0, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
+            }
             for (index, &(_, flags, label)) in items.iter().enumerate() {
                 AppendMenuW(popup.0, flags, index + 1, label).ok()?;
             }
