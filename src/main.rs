@@ -17,6 +17,7 @@ mod model;
 mod presence;
 #[cfg(test)]
 mod screenshots;
+mod surfaces;
 mod tray;
 mod ui;
 mod update;
@@ -24,10 +25,10 @@ mod volume;
 
 use crate::{
     desktop::{Desktop, Info},
-    draw::TextCache,
     host::{Event, Window},
     media::{Command, Media, Track},
     model::*,
+    surfaces::Surface,
     tray::{Action, Tray},
     ui::View,
     volume::{Volume, VolumeState},
@@ -58,10 +59,11 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let Some(mut window) = Window::create()? else {
+    let Some(window) = Window::create()? else {
         return Ok(());
     };
     let mut tray = Tray::new(window.hwnd, window.icon);
+    let mut screens = vec![Surface::new(window, Desktop::read())];
     let mut app = App::new();
     let flags: Vec<_> = std::env::args_os().skip(1).collect();
     let rolled_back = flags.iter().any(|a| a == "--update-rolled-back");
@@ -71,7 +73,7 @@ fn run() -> Result<()> {
     }
     let mut updates = update::Updates::new(rolled_back);
     app.visible = !flags.iter().any(|a| a == "--start-hidden");
-    app.update(&mut window)?;
+    app.update(&mut screens)?;
     if flags.iter().any(|a| a == "--after-update") {
         use std::io::Write;
         let mut pipe = std::io::stdout().lock();
@@ -83,12 +85,16 @@ fn run() -> Result<()> {
             continue;
         }
         for event in events.drain(..) {
-            if let Some(action) = app
-                .event(event, &mut window)
-                .or_else(|| tray.handle(event.msg, event.l))
-            {
+            let Some(index) = screens.iter().position(|s| s.window.hwnd == event.hwnd) else {
+                continue;
+            };
+            if let Some(action) = app.event(event, index, &screens[index]).or_else(|| {
+                (index == 0)
+                    .then(|| tray.handle(event.msg, event.l))
+                    .flatten()
+            }) {
                 let action = if action == Action::Menu {
-                    tray.menu(app.visible, &app.prefs, window.hotkey, &updates)
+                    tray.menu(app.visible, &app.prefs, screens[0].window.hotkey, &updates)
                 } else {
                     Some(action)
                 };
@@ -105,21 +111,33 @@ fn run() -> Result<()> {
                             }
                             updates.toggle(app.prefs.auto_update);
                         }
-                        _ => app.action(a),
+                        _ => {
+                            if matches!(a, Action::ShowActivities)
+                                || (!app.open
+                                    && matches!(a, Action::TogglePin | Action::TogglePanel))
+                            {
+                                app.panel = if event.msg == WM_RBUTTONUP {
+                                    index
+                                } else {
+                                    Surface::under_pointer(&screens)
+                                };
+                            }
+                            app.action(a);
+                        }
                     }
                 }
             }
         }
-        app.update(&mut window)?;
+        app.update(&mut screens)?;
         if let Some(update) = updates.tick(
             app.prefs.auto_update,
-            app.open || app.fullscreen || app.dragging,
+            app.open || screens.iter().any(|s| s.fullscreen) || app.dragging,
             app.focus.phase,
             &app.hub.board,
         ) {
             let hidden = !app.visible;
             drop(tray);
-            drop(window);
+            drop(screens);
             drop(app);
             if update.restart(hidden).is_err() {
                 unsafe {
@@ -157,7 +175,7 @@ impl From<&island_core::Entry> for Displayed {
 }
 
 struct App {
-    desk: Desktop,
+    panel: usize,
     info: Info,
     focus: Focus,
     volume: Volume,
@@ -165,7 +183,6 @@ struct App {
     media: Media,
     track: Option<Arc<Track>>,
     watcher: Option<chat::Watcher>,
-    chat_icon: Option<tiny_skia::Pixmap>,
     page: Page,
     open: bool,
     prefs: Preferences,
@@ -174,11 +191,9 @@ struct App {
     display_detail: Option<Displayed>,
     rendered_lead: Option<Key>,
     visible: bool,
-    fullscreen: bool,
 
     dragging: bool,
     wheel: i32,
-    hover: Button,
     started: Instant,
     next_info: Instant,
     next_poll: Instant,
@@ -186,10 +201,7 @@ struct App {
     collapse: Instant,
     sound_until: Instant,
     charge_until: Instant,
-    motion: Motion,
     dirty: bool,
-    moving: bool,
-    cache: TextCache,
 }
 
 fn ms(m: u64) -> Duration {
@@ -203,7 +215,7 @@ impl App {
         let prefs = Preferences::load();
         host::accept(prefs.track_dev);
         Self {
-            desk: Desktop::read(),
+            panel: 0,
             info: Info::read(),
             focus: Focus::default(),
             sound: volume.poll(),
@@ -211,7 +223,6 @@ impl App {
             media: Media::new(),
             track: None,
             watcher: prefs.track_chat.then(chat::Watcher::start),
-            chat_icon: None,
             page: Page::Focus,
             open: false,
             prefs,
@@ -220,11 +231,9 @@ impl App {
             display_detail: None,
             rendered_lead: None,
             visible: true,
-            fullscreen: false,
 
             dragging: false,
             wheel: 0,
-            hover: Button::None,
             started: now,
             next_poll: now,
             next_info: now,
@@ -232,22 +241,19 @@ impl App {
             collapse: now,
             sound_until: now,
             charge_until: now,
-            motion: Motion::new(Mode::Idle, now),
             dirty: true,
-            moving: false,
-            cache: TextCache::default(),
         }
     }
 
-    fn mode(&self, now: Instant) -> Mode {
-        if self.open {
+    fn mode(&self, now: Instant, panel: bool, logo: bool) -> Mode {
+        if panel {
             Mode::Panel(self.page)
         } else if self.prefs.show_volume && now < self.sound_until && self.sound.is_some() {
             Mode::Sound
         } else if now < self.charge_until && self.info.battery.is_some() {
             Mode::Charge
         } else {
-            self.hub.mode(now, self.chat_icon.is_some())
+            self.hub.mode(now, logo)
         }
     }
 
@@ -266,7 +272,7 @@ impl App {
             && (self.hub.board.len() > 1
                 || self.hub.visible_chats().next().is_some()
                 || matches!(
-                    self.hub.mode(Instant::now(), self.chat_icon.is_some()),
+                    self.hub.mode(Instant::now(), true),
                     Mode::Work | Mode::Group(_)
                 ))
         {
@@ -319,6 +325,10 @@ impl App {
                 }
                 self.collapse = Instant::now() + ms(1250);
             }
+            Action::ToggleDisplays => {
+                self.prefs.all_displays = !self.prefs.all_displays;
+                self.next_info = Instant::now();
+            }
             Action::ToggleFullscreen => {
                 self.prefs.hide_fullscreen = !self.prefs.hide_fullscreen;
                 self.next_poll = Instant::now();
@@ -365,11 +375,16 @@ impl App {
         }
     }
 
-    fn hit(&self, win: &Window, x: f32, y: f32) -> Button {
-        if !win.contains(x, y) || self.moving {
+    fn hit(&self, index: usize, screen: &Surface, x: f32, y: f32) -> Button {
+        if !screen.window.contains(x, y) || screen.moving {
             return Button::None;
         }
-        if self.open
+        let panel = self.open && self.panel == index;
+        let mode = screen.motion.to;
+        if panel != matches!(mode, Mode::Panel(_)) || (panel && mode != Mode::Panel(self.page)) {
+            return Button::None;
+        }
+        if panel
             && matches!(self.page, Page::Focus | Page::Media)
             && self.hub.visible_chats().next().is_some()
             && y < 47.
@@ -377,10 +392,7 @@ impl App {
         {
             return Button::ShowChat;
         }
-        if self.open && self.motion.to != Mode::Panel(self.page) {
-            return Button::None;
-        }
-        let b = button(self.motion.to, self.focus.phase, x, y);
+        let b = button(mode, self.focus.phase, x, y);
         if matches!(b, Button::OpenServer | Button::Acknowledge)
             && self.hub.detail().map(Displayed::from) != self.display_detail
         {
@@ -563,13 +575,20 @@ impl App {
         }
     }
 
-    fn event(&mut self, e: Event, win: &mut Window) -> Option<Action> {
+    fn event(&mut self, e: Event, index: usize, screen: &Surface) -> Option<Action> {
+        let win = &screen.window;
+        let here = self.open && self.panel == index;
         let x = e.l.0 as i16 as f32 / win.scale;
         let y = (e.l.0 >> 16) as i16 as f32 / win.scale;
         match e.msg {
             WM_CLOSE => return Some(Action::Exit),
             WM_HOTKEY => return Some(Action::TogglePanel),
-            host::RAISE => self.expand(),
+            host::RAISE => {
+                if !self.open {
+                    self.panel = 0;
+                }
+                self.expand();
+            }
             host::ACTIVITY => {
                 for a in host::drain() {
                     if self.prefs.track_dev {
@@ -583,17 +602,26 @@ impl App {
                 self.dirty = true;
             }
             WM_RBUTTONUP => return Some(Action::Menu),
-            WM_LBUTTONDOWN => self.press(win, self.hit(win, x, y), x),
-            WM_MOUSEMOVE if self.dragging => self.move_slider(x),
-            WM_LBUTTONUP if self.dragging => {
+            WM_LBUTTONDOWN => {
+                let b = self.hit(index, screen, x, y);
+                if matches!(b, Button::Expand | Button::Activities) {
+                    if self.open && !here {
+                        self.close();
+                    }
+                    self.panel = index;
+                }
+                self.press(win, b, x);
+            }
+            WM_MOUSEMOVE if self.dragging && here => self.move_slider(x),
+            WM_LBUTTONUP if self.dragging && here => {
                 self.move_slider(x);
                 self.dragging = false;
                 unsafe {
                     let _ = ReleaseCapture();
                 }
             }
-            WM_CAPTURECHANGED => self.dragging = false,
-            WM_MOUSEWHEEL if self.open && matches!(self.page, Page::Activities | Page::Detail) => {
+            WM_CAPTURECHANGED if here => self.dragging = false,
+            WM_MOUSEWHEEL if here && matches!(self.page, Page::Activities | Page::Detail) => {
                 if self.page == Page::Activities {
                     let d = (e.w.0 >> 16) as i16;
                     if d > 0 {
@@ -619,7 +647,7 @@ impl App {
         None
     }
 
-    fn poll(&mut self, now: Instant, win: &Window) {
+    fn poll(&mut self, now: Instant, screens: &mut Vec<Surface>) {
         if now >= self.next_info {
             self.next_info = now + ms(1000);
             if self.open && matches!(self.page, Page::Activities | Page::Detail) {
@@ -631,27 +659,37 @@ impl App {
                     self.charge_until = now + ms(2250);
                 }
             }
-            let desk = Desktop::read();
-            if desk.scale != self.desk.scale {
-                self.chat_icon = self.hub.chat_icon(desk.scale);
+            if surfaces::reconcile(screens, self.prefs.all_displays, &self.hub) {
+                if self.panel >= screens.len() {
+                    self.close();
+                    self.panel = 0;
+                }
+                self.dirty = true;
+                self.next_poll = now;
             }
-            if desk != self.desk || info != self.info {
+            if info != self.info {
                 self.dirty = true;
                 self.info = info;
-                self.desk = desk;
             }
         }
         if now >= self.next_poll {
             self.next_poll = now + ms(120);
-            self.fullscreen = self.prefs.hide_fullscreen && self.desk.fullscreen(win.hwnd);
+            for screen in screens.iter_mut() {
+                let fullscreen =
+                    self.prefs.hide_fullscreen && screen.desk.fullscreen(screen.window.hwnd);
+                if fullscreen != screen.fullscreen {
+                    screen.fullscreen = fullscreen;
+                    self.dirty = true;
+                }
+            }
             let chats = self
                 .watcher
                 .as_ref()
                 .map(chat::Watcher::current)
                 .unwrap_or_default();
             if self.hub.sync_chats(chats, now) {
-                if let Some(icon) = self.hub.chat_icon(self.desk.scale) {
-                    self.chat_icon = Some(icon);
+                for screen in screens.iter_mut() {
+                    screen.refresh_icon(&self.hub);
                 }
                 self.dirty = true;
             }
@@ -680,9 +718,9 @@ impl App {
         }
     }
 
-    fn update(&mut self, win: &mut Window) -> Result<()> {
+    fn update(&mut self, screens: &mut Vec<Surface>) -> Result<()> {
         let now = Instant::now();
-        self.poll(now, win);
+        self.poll(now, screens);
         self.dirty |= self.hub.normalize(now);
         // Expiring a spotlight can switch jobs without changing the pill size or mode.
         let lead = self.hub.board.lead(now).map(|e| &e.key);
@@ -694,104 +732,123 @@ impl App {
             self.page = Page::Activities;
             self.dirty = true;
         }
-        if !self.visible || self.fullscreen {
-            win.show(false);
-            if self.dragging {
-                self.close();
-            }
-            self.dirty = true;
-            return win.timer(380);
-        }
-        let (x, y) = win.cursor();
-        let inside = win.contains(x, y);
         if self.open {
+            let owner = &screens[self.panel];
+            let (x, y) = owner.window.cursor();
+            let inside = owner.window.contains(x, y);
             if inside || self.dragging {
                 self.collapse = now + ms(1350);
             }
             let escape = unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) } < 0;
-            if escape || (!self.prefs.pinned && !inside && !self.dragging && now >= self.collapse) {
+            if !self.visible
+                || owner.fullscreen
+                || escape
+                || (!self.prefs.pinned && !inside && !self.dragging && now >= self.collapse)
+            {
                 self.close();
             }
         }
-        let mode = self.mode(now);
-        self.motion.retarget(mode, now);
-        let (bounds, t) = self.motion.frame(now);
-        let was_moving = self.moving;
-        self.moving = t < 1.;
-        let hover = if self.dragging {
+
+        // Poll sources once. Each display has its own layout, scale and animation.
+        // The primary's timer keeps all displays updated even while it is hidden.
+        let mut interval = 380;
+        for (index, screen) in screens.iter_mut().enumerate() {
+            if !self.visible || screen.fullscreen {
+                screen.window.show(false);
+                screen.hover = Button::None;
+                continue;
+            }
+            interval = interval.min(self.render_screen(screen, index, now)?);
+        }
+        self.dirty = false;
+        if now >= self.next_draw {
+            self.next_draw = now + ms(44);
+        }
+        screens[0].window.timer(interval)
+    }
+
+    fn render_screen(&mut self, screen: &mut Surface, index: usize, now: Instant) -> Result<u32> {
+        let panel = self.open && self.panel == index;
+        let mode = self.mode(now, panel, screen.chat_icon.is_some());
+        screen.motion.retarget(mode, now);
+        let (bounds, t) = screen.motion.frame(now);
+        let was_moving = screen.moving;
+        screen.moving = t < 1.;
+        let (x, y) = screen.window.cursor();
+        let hover = if panel && self.dragging {
             Button::Slider
         } else {
-            self.hit(win, x, y)
+            self.hit(index, screen, x, y)
         };
-        if self.hover != hover || was_moving != self.moving || !win.visible {
-            self.dirty = true;
-            self.hover = hover;
-            if inside {
-                host::hand(hover != Button::None);
-            }
+        let changed =
+            hover != screen.hover || screen.moving != was_moving || !screen.window.visible;
+        screen.hover = hover;
+        if screen.window.contains(x, y) {
+            host::hand(hover != Button::None);
         }
-        let wave = (mode == Mode::Music && self.track.as_ref().is_some_and(|s| s.playing))
-            || matches!(mode, Mode::Chat(b)|Mode::Group(Glance::Chat(b)) if b.active>0)
-            || (mode == Mode::Group(Glance::Music)
-                && self.track.as_ref().is_some_and(|s| s.playing))
-            || (self.open
+        let wave = (matches!(mode, Mode::Music | Mode::Group(Glance::Music))
+            && self.track.as_ref().is_some_and(|s| s.playing))
+            || matches!(mode,Mode::Chat(b)|Mode::Group(Glance::Chat(b)) if b.active>0)
+            || (panel
                 && matches!(self.page, Page::Focus | Page::Media)
                 && self
                     .hub
                     .visible_chats()
                     .any(|s| s.reply == chat::Reply::Generating));
-        if self.dirty || self.moving || (wave && now >= self.next_draw) {
-            if self.page == Page::Activities && self.open {
-                self.display_keys = self
-                    .hub
-                    .board
-                    .ordered(now)
-                    .into_iter()
-                    .skip(self.hub.offset)
-                    .take(ROWS)
-                    .map(Displayed::from)
-                    .collect();
+        if self.dirty || changed || screen.moving || (wave && now >= self.next_draw) {
+            // Only the expanded view owns the click map. Painting a compact
+            // island on another display must never clear that panel's actions.
+            if panel {
+                if self.page == Page::Activities {
+                    self.display_keys = self
+                        .hub
+                        .board
+                        .ordered(now)
+                        .into_iter()
+                        .skip(self.hub.offset)
+                        .take(ROWS)
+                        .map(Displayed::from)
+                        .collect();
+                }
+                self.display_detail = if self.page == Page::Detail {
+                    self.hub.detail().map(Displayed::from)
+                } else {
+                    None
+                };
             }
-            self.display_detail = if self.open && self.page == Page::Detail {
-                self.hub.detail().map(Displayed::from)
-            } else {
-                None
-            };
             let view = View {
                 hub: &self.hub,
                 now,
                 info: &self.info,
                 track: self.track.as_deref(),
-                chat_icon: self.chat_icon.as_ref(),
+                chat_icon: screen.chat_icon.as_ref(),
                 focus: &self.focus,
                 sound: self.sound,
                 pin: self.prefs.pinned,
-                hover: self.hover,
+                hover,
                 elapsed: now.saturating_duration_since(self.started).as_secs_f32(),
             };
             let (shown, opacity) = if t < 0.22 {
-                (self.motion.from, 1. - t / 0.22)
+                (screen.motion.from, 1. - t / 0.22)
             } else {
                 (mode, ((t - 0.22) / 0.56).min(1.))
             };
             let pix = ui::paint(
-                &mut self.cache,
-                self.desk.scale,
+                &mut screen.cache,
+                screen.desk.scale,
                 &view,
                 shown,
                 bounds,
                 opacity,
             );
-            win.render(self.desk, &pix)?;
-            win.show(true);
-            self.next_draw = now + ms(44);
-            self.dirty = false;
+            screen.window.render(screen.desk, &pix)?;
+            screen.window.show(true);
         }
-        win.timer(if self.moving {
+        Ok(if screen.moving {
             16
         } else if wave {
             50
-        } else if self.open {
+        } else if panel {
             85
         } else {
             150

@@ -9,6 +9,9 @@ use windows::{
     core::w,
     Win32::{
         Foundation::*,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL,
+        },
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
 };
@@ -33,11 +36,106 @@ fn rect(hwnd: HWND) -> RECT {
     }
     r
 }
-fn click(hwnd: HWND, x: i32, y: i32) {
-    let point = LPARAM((x | (y << 16)) as isize);
+fn belongs_to(hwnd: HWND, pid: u32) -> bool {
+    let mut owner = 0;
     unsafe {
-        PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), point).unwrap();
-        PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), point).unwrap();
+        GetWindowThreadProcessId(hwnd, Some(&mut owner));
+    }
+    owner == pid
+}
+
+fn mirrors(pid: u32) -> Vec<HWND> {
+    let mut views = Vec::new();
+    let mut after = HWND::default();
+    while let Ok(hwnd) =
+        unsafe { FindWindowExW(None, after, w!("WindowsIsland.Rust.Mirror.1"), None) }
+    {
+        if hwnd == after {
+            break;
+        }
+        after = hwnd;
+        if belongs_to(hwnd, pid) && unsafe { IsWindowVisible(hwnd).as_bool() } {
+            views.push(hwnd);
+        }
+    }
+    views
+}
+
+#[derive(Clone, Copy)]
+struct Surface {
+    hwnd: HWND,
+    pid: u32,
+    scale: f32,
+    work: RECT,
+}
+impl Surface {
+    fn inspect(hwnd: HWND, pid: u32, primary: bool, monitors: &mut Vec<HMONITOR>) -> Self {
+        assert!(belongs_to(hwnd, pid));
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            for flag in [
+                WS_EX_LAYERED,
+                WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST,
+            ] {
+                assert_eq!(ex & flag.0, flag.0);
+            }
+            assert_ne!(GetForegroundWindow(), hwnd);
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            assert_eq!(info.dwFlags & MONITORINFOF_PRIMARY != 0, primary);
+            assert!(
+                !monitors.contains(&monitor),
+                "two islands on the same monitor"
+            );
+            monitors.push(monitor);
+            let work = info.rcWork;
+            let max_scale = ((work.right - work.left) as f32 / 400.).clamp(1., 4.);
+            let scale = (GetDpiForWindow(hwnd) as f32 / 96.).clamp(1., max_scale);
+            Self {
+                hwnd,
+                pid,
+                scale,
+                work,
+            }
+        }
+    }
+    fn px(self, n: f32) -> i32 {
+        (n * self.scale).round() as i32
+    }
+    fn centered(self, r: RECT) {
+        assert!(
+            (r.left + r.right - self.work.left - self.work.right).abs() < 3,
+            "island should be centered in its own work area"
+        );
+        assert!(
+            (r.top - self.work.top - self.px(9.)).abs() <= 1,
+            "island top inset should scale with its display"
+        );
+        assert!(unsafe { IsWindowVisible(self.hwnd).as_bool() });
+    }
+    fn compact(self) -> bool {
+        let r = rect(self.hwnd);
+        (self.px(37.)..=self.px(41.)).contains(&(r.bottom - r.top))
+            && (self.px(132.)..=self.px(280.)).contains(&(r.right - r.left))
+    }
+    fn panel(self) -> Option<(i32, i32)> {
+        let r = rect(self.hwnd);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        (w == self.px(372.) && (h == self.px(194.) || h == self.px(294.))).then_some((w, h))
+    }
+    fn click(self, x: f32, y: f32) {
+        assert!(belongs_to(self.hwnd, self.pid));
+        let point = LPARAM((self.px(x) | (self.px(y) << 16)) as isize);
+        unsafe {
+            PostMessageW(self.hwnd, WM_LBUTTONDOWN, WPARAM(1), point).unwrap();
+            PostMessageW(self.hwnd, WM_LBUTTONUP, WPARAM(0), point).unwrap();
+        }
     }
 }
 struct Process(Child);
@@ -50,7 +148,7 @@ impl Drop for Process {
     }
 }
 #[test]
-#[ignore = "opens a real topmost window, close any running island first"]
+#[ignore = "opens real topmost windows, close any running island first"]
 fn native_window_lifecycle() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -62,57 +160,62 @@ fn native_window_lifecycle() {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_windows-island").into());
         let mut app = Process(Command::new(&exe).spawn().unwrap());
         let hwnd = wait(|| locate().filter(|h| IsWindowVisible(*h).as_bool()));
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        assert_eq!(pid, app.0.id());
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        for flag in [
-            WS_EX_LAYERED,
-            WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST,
-        ] {
-            assert_eq!(ex & flag.0, flag.0);
-        }
-        assert_ne!(GetForegroundWindow(), hwnd);
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.;
-        let px = |n: f32| (n * scale).round() as i32;
-        sleep(Duration::from_millis(620));
-        let compact = rect(hwnd);
-        let width = compact.right - compact.left;
-        let height = compact.bottom - compact.top;
-        assert!(width >= px(132.) && width <= px(280.));
-        assert!((px(37.)..=px(41.)).contains(&height));
-        assert!(((compact.left + compact.right) - GetSystemMetrics(SM_CXSCREEN)).abs() < 3);
-        println!(
-            "Compact {width} x {height}, scale {scale}, top {}",
-            compact.top
-        );
-        click(hwnd, width / 2, height / 2);
-        let panel = || {
-            let r = rect(hwnd);
-            let h = r.bottom - r.top;
-            let w = r.right - r.left;
-            (w == px(372.) && (h == px(194.) || h == px(294.))).then_some((w, h))
-        };
-        let (pw, ph) = wait(panel);
-        println!("Expanded {pw} x {ph}");
-        sleep(Duration::from_millis(180));
-        assert_ne!(GetForegroundWindow(), hwnd);
-        click(hwnd, px(341.), px(26.));
-        wait(|| {
-            let r = rect(hwnd);
-            (r.bottom - r.top <= px(41.)).then_some(())
+        let pid = app.0.id();
+        assert!(belongs_to(hwnd, pid));
+        let count = GetSystemMetrics(SM_CMONITORS) as usize;
+        let secondary = wait(|| {
+            let found = mirrors(pid);
+            (found.len() + 1 == count).then_some(found)
         });
-        sleep(Duration::from_millis(250));
-        println!("Collapsed successfully");
+        sleep(Duration::from_millis(620));
+        let mut monitors = Vec::new();
+        // Test mirrors first. The primary is the sole receiver for the SDK.
+        let views: Vec<_> = secondary
+            .into_iter()
+            .chain([hwnd])
+            .map(|handle| Surface::inspect(handle, pid, handle == hwnd, &mut monitors))
+            .collect();
+        assert_eq!(monitors.len(), count);
+        let primary = *views.last().unwrap();
+        let px = |n| primary.px(n);
+        for &view in &views {
+            let r = rect(view.hwnd);
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            assert!(view.compact());
+            view.centered(r);
+            println!(
+                "Compact {w} x {h}, scale {}, position ({}, {})",
+                view.scale, r.left, r.top
+            );
+            view.click(60., 20.);
+            let (pw, ph) = wait(|| view.panel());
+            println!("Expanded {pw} x {ph}");
+            sleep(Duration::from_millis(240));
+            assert_ne!(GetForegroundWindow(), view.hwnd);
+            view.centered(rect(view.hwnd));
+            for other in views.iter().filter(|other| other.hwnd != view.hwnd) {
+                assert!(other.compact(), "unselected display expanded too");
+                other.centered(rect(other.hwnd));
+            }
+            view.click(341., 26.);
+            wait(|| view.compact().then_some(()));
+            sleep(Duration::from_millis(260));
+        }
+        println!("Verified independent panels on {count} display(s)");
         // Exercise both sides of the actual process boundary on this desktop.
         use island_sdk::{Activity, Kind, State};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let grouped = || {
-            let r = rect(hwnd);
-            (r.right - r.left == px(280.) && r.bottom - r.top == px(40.)).then_some(())
+            views
+                .iter()
+                .all(|v| {
+                    let r = rect(v.hwnd);
+                    r.right - r.left == v.px(280.)
+                        && r.bottom - r.top == v.px(40.)
+                        && IsWindowVisible(v.hwnd).as_bool()
+                })
+                .then_some(())
         };
         if let Some(dev) = std::env::var_os("ISLAND_TEST_DEV") {
             let probe = || {
@@ -159,18 +262,19 @@ fn native_window_lifecycle() {
             .unwrap();
         wait(grouped);
         sleep(Duration::from_millis(350));
-        click(hwnd, px(258.), px(20.));
-        wait(|| panel().filter(|(_, h)| *h == px(294.)));
+        println!("SDK activity visible on all {count} displays");
+        primary.click(258., 20.);
+        wait(|| primary.panel().filter(|(_, h)| *h == px(294.)));
         sleep(Duration::from_millis(330));
         assert_ne!(GetForegroundWindow(), hwnd);
-        click(hwnd, px(112.), px(72.)); // Highest priority failure, open details.
+        primary.click(112., 72.); // Highest priority failure, open details.
         sleep(Duration::from_millis(350));
-        click(hwnd, px(280.), px(270.)); // Dismiss the result.
+        primary.click(280., 270.); // Dismiss the result.
         sleep(Duration::from_millis(350));
         // A fresh result must take the list back to the compact server or
         // built-in view after removal, regardless of media on this desktop.
         island_sdk::remove("smoke.web").unwrap();
-        click(hwnd, px(341.), px(26.));
+        primary.click(341., 26.);
         wait(|| {
             let r = rect(hwnd);
             (r.bottom - r.top <= px(41.)
@@ -179,19 +283,25 @@ fn native_window_lifecycle() {
             .then_some(())
         });
         sleep(Duration::from_millis(320));
-        let r = rect(hwnd);
-        assert_ne!(r.right - r.left, px(238.), "failure was not dismissed");
-        assert_ne!(r.right - r.left, px(280.), "failure was not dismissed");
+        for view in &views {
+            let r = rect(view.hwnd);
+            assert!(view.compact());
+            assert_ne!(r.right - r.left, view.px(238.), "failure was not dismissed");
+            assert_ne!(r.right - r.left, view.px(280.), "failure was not dismissed");
+        }
         println!("Published tasks, opened the activities panel and dismissed a failure");
         let mut second = Process(Command::new(&exe).spawn().unwrap());
         let status = wait(|| second.0.try_wait().unwrap());
         assert!(status.success());
-        wait(panel);
+        wait(|| views.iter().find_map(|view| view.panel()));
+        assert_eq!(mirrors(pid).len() + 1, count);
         assert_eq!(locate(), Some(hwnd));
         println!("Relaunch reached the original instance");
+        assert!(belongs_to(hwnd, pid));
         PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
         assert!(wait(|| app.0.try_wait().unwrap()).success());
         assert!(locate().is_none());
+        assert!(mirrors(pid).is_empty());
         println!("Clean exit verified");
     }
 }

@@ -13,6 +13,7 @@ pub struct Preferences {
     pub track_chat: bool,
     pub track_dev: bool,
     pub auto_update: bool,
+    pub all_displays: bool,
 }
 
 impl Default for Preferences {
@@ -24,6 +25,7 @@ impl Default for Preferences {
             track_chat: true,
             track_dev: true,
             auto_update: true,
+            all_displays: true,
         }
     }
 }
@@ -92,6 +94,7 @@ impl Preferences {
                 "track_chat" => prefs.track_chat = value,
                 "track_dev" => prefs.track_dev = value,
                 "auto_update" => prefs.auto_update = value,
+                "all_displays" => prefs.all_displays = value,
                 _ => {}
             }
         }
@@ -107,6 +110,7 @@ impl Preferences {
             ("track_chat", self.track_chat, false),
             ("track_dev", self.track_dev, false),
             ("auto_update", self.auto_update, false),
+            ("all_displays", self.all_displays, false),
         ];
         let mut out = String::new();
         let mut lines = old.trim_start_matches('\u{feff}').lines().peekable();
@@ -151,8 +155,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn existing_settings_adopt_all_displays_once() {
+        let mut prefs = Preferences::parse("track_chat=false\npinned=true");
+        assert!(prefs.all_displays);
+        prefs.all_displays = false;
+        assert_eq!(Preferences::parse(&prefs.render("")), prefs);
+    }
+
+    #[test]
     fn all_switch_combinations_round_trip() {
-        for bits in 0..64 {
+        for bits in 0..128 {
             let prefs = Preferences {
                 pinned: bits & 1 != 0,
                 hide_fullscreen: bits & 2 != 0,
@@ -160,9 +172,10 @@ mod tests {
                 track_chat: bits & 8 != 0,
                 track_dev: bits & 16 != 0,
                 auto_update: bits & 32 != 0,
+                all_displays: bits & 64 != 0,
             };
             let text = prefs.render("");
-            assert_eq!(text.lines().count(), 6);
+            assert_eq!(text.lines().count(), 7);
             assert_eq!(Preferences::parse(&text), prefs);
             assert_eq!(prefs.render(&text), text);
         }

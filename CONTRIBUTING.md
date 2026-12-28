@@ -25,7 +25,7 @@ The second binary is `target\release\island-dev.exe`. Running a second overlay e
 
 ### Optional desktop checks
 
-Close the island and use an unlocked Windows desktop without a full-screen app for the overlay test. The extra CLI check opens a temporary loopback listener and runs a child process with a known failure code.
+Close the island and use an unlocked Windows desktop without a full-screen app for the overlay test. Keep **Show on all displays** enabled in the test installation. The test checks one island per screen, including positions relative to each work area, independent panel expansion and shared SDK results. The extra CLI check opens a temporary loopback listener and runs a child process with a known failure code.
 
 ```powershell
 $env:ISLAND_TEST_EXE = (Resolve-Path .\target\release\windows-island.exe).Path

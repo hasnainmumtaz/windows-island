@@ -15,12 +15,15 @@ use windows::{
     },
 };
 
+// The primary is the only SDK endpoint, hotkey owner, timer and tray host.
 const CLASS: PCWSTR = w!("WindowsIsland.Rust.Overlay.1");
+const MIRROR: PCWSTR = w!("WindowsIsland.Rust.Mirror.1");
 pub const RAISE: u32 = WM_APP + 2;
 pub const ACTIVITY: u32 = WM_APP + 3;
 use island_sdk::{wire, Activity};
 #[derive(Clone, Copy)]
 pub struct Event {
+    pub hwnd: HWND,
     pub msg: u32,
     pub w: WPARAM,
     pub l: LPARAM,
@@ -80,6 +83,14 @@ pub fn hand(enabled: bool) {
     }
 }
 
+// Destroying a secondary display during hot-plug must never quit the app.
+unsafe extern "system" fn mirror_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_DESTROY | WM_COPYDATA | WM_CLOSE => LRESULT(0),
+        _ => window_proc(hwnd, msg, w, l),
+    }
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_COPYDATA => return LRESULT(receive(hwnd, l) as isize),
@@ -112,11 +123,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             EVENTS.with(|events| {
                 let mut events = events.borrow_mut();
                 let duplicate = matches!(msg, WM_TIMER | WM_MOUSEMOVE)
-                    && events.last().is_some_and(|last| last.msg == msg);
+                    && events
+                        .last()
+                        .is_some_and(|last| last.msg == msg && last.hwnd == hwnd);
                 if duplicate {
                     events.pop();
                 }
-                events.push(Event { msg, w, l });
+                events.push(Event { hwnd, msg, w, l });
             });
             if msg == WM_POWERBROADCAST {
                 return LRESULT(1);
@@ -160,7 +173,7 @@ pub struct Window {
     pub height: f32,
     interval: u32,
     dib: Option<Dib>,
-    lock: HANDLE,
+    lock: Option<HANDLE>,
 }
 
 impl Window {
@@ -189,9 +202,27 @@ impl Window {
             if RegisterClassW(&class) == 0 {
                 return Err(Error::from_win32());
             }
+            let mirror_class = WNDCLASSW {
+                lpszClassName: MIRROR,
+                lpfnWndProc: Some(mirror_proc),
+                ..class
+            };
+            if RegisterClassW(&mirror_class) == 0 {
+                return Err(Error::from_win32());
+            }
+            Ok(Some(Self::open(instance, icon, Some(lock))?))
+        }
+    }
+
+    pub fn mirror(&self) -> Result<Self> {
+        Self::open(unsafe { GetModuleHandleW(None)? }.into(), self.icon, None)
+    }
+
+    fn open(instance: HINSTANCE, icon: HICON, lock: Option<HANDLE>) -> Result<Self> {
+        unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                CLASS,
+                if lock.is_some() { CLASS } else { MIRROR },
                 w!("Windows Island"),
                 WS_POPUP,
                 0,
@@ -203,14 +234,15 @@ impl Window {
                 instance,
                 None,
             )?;
-            let hotkey = RegisterHotKey(
-                hwnd,
-                1,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                VK_SPACE.0.into(),
-            )
-            .is_ok();
-            Ok(Some(Self {
+            let hotkey = lock.is_some()
+                && RegisterHotKey(
+                    hwnd,
+                    1,
+                    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                    VK_SPACE.0.into(),
+                )
+                .is_ok();
+            Ok(Self {
                 hwnd,
                 icon,
                 hotkey,
@@ -223,7 +255,7 @@ impl Window {
                 dib: None,
                 interval: 0,
                 lock,
-            }))
+            })
         }
     }
 
@@ -324,7 +356,9 @@ impl Drop for Window {
             }
             let _ = KillTimer(self.hwnd, 1);
             let _ = DestroyWindow(self.hwnd);
-            let _ = CloseHandle(self.lock);
+            if let Some(lock) = self.lock {
+                let _ = CloseHandle(lock);
+            }
         }
     }
 }

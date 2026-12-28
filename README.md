@@ -1,6 +1,6 @@
 # Windows Island
 
-A native Windows 11 overlay for AI replies, builds, tests and local servers. Check progress at the top of your screen while keyboard focus stays in your editor.
+A native Windows 11 overlay for AI replies, builds, tests and local servers. Check progress at the top of each screen while keyboard focus stays in your editor.
 
 [Download for Windows x64](https://github.com/hasnainmumtaz/windows-island/releases/latest) · [Rust SDK](docs/DEVELOPERS.md) · [Build and release](CONTRIBUTING.md) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
 
@@ -15,6 +15,15 @@ A native Windows 11 overlay for AI replies, builds, tests and local servers. Che
 3. For a first test, start a focus timer or run one of the commands below. The Rust toolchain is only needed for building from source, the Cargo examples or your own Rust integration.
 
 The portable app adds no startup entry or service. It saves display and tracking preferences to `island-settings.ini` alongside the executable. Settings survive updates. The binaries are unsigned.
+
+## Using multiple displays
+
+Windows Island appears at the top center of each connected display by default. Both screens show the same live activities, focus timer and media session, with a single tray icon. Each island uses its own display's scaling and work area.
+
+- Click an island to open the panel there. The other screens keep their compact views. Click another island to move the controls.
+- **Ctrl+Alt+Space** opens the panel on the display under your pointer. Use it again to collapse the panel.
+- Right-click and clear **Show on all displays** for primary-only mode. This setting is saved with the other tray preferences.
+- By default a foreground full-screen window hides the island only on the screen it covers. Connecting or disconnecting a monitor updates the layout automatically.
 
 ## Automatic updates
 
@@ -85,7 +94,7 @@ For a 17-second demonstration with a failed test and a successful retry, run `ca
 
 ## Controls and privacy
 
-- Pin the panel to keep it open. Press **Esc** to collapse it. The island hides over full-screen applications by default. Scroll over the compact island to adjust volume. The global shortcut is available if another app has not reserved it.
+- Pin the panel to keep it open. Press **Esc** to collapse it. Scroll over the compact island to adjust volume. The global shortcut is available if another app has not reserved it.
 - ChatGPT status comes from English composer buttons exposed through Windows UI Automation. The watcher does not read message text or window titles. **Finished** means generation mode ended. Cancellation, errors or switching conversations may look the same. Very brief replies, browser tabs and windows without accessible controls can be missed.
 - Tool updates travel through local Windows messages. Apps on the same desktop that can send these messages may replace a tool ID. Use non-sensitive labels. The receiver accepts a numeric loopback port for the Open action. It does not run publisher commands. Disable **Accept developer activities** to clear and stop receiving tool updates.
 - Windows Island is independent of OpenAI. ChatGPT and the Blossom logo belong to OpenAI. The overlay loads the icon locally from the installed desktop app when available.

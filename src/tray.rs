@@ -19,6 +19,7 @@ pub enum Action {
     ToggleVisible,
     TogglePin,
     ToggleFullscreen,
+    ToggleDisplays,
     ToggleVolume,
     ToggleChat,
     ToggleDev,
@@ -138,6 +139,11 @@ impl Tray {
                 Action::TogglePin,
                 check(prefs.pinned),
                 w!("&Keep panel open"),
+            ),
+            (
+                Action::ToggleDisplays,
+                check(prefs.all_displays),
+                w!("Show on all &displays"),
             ),
             (
                 Action::ToggleFullscreen,

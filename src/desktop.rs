@@ -1,16 +1,17 @@
 //! Screen geometry and the live information displayed by the island.
 use std::mem::size_of;
 use windows::Win32::{
-    Foundation::{HWND, POINT, RECT, SYSTEMTIME},
+    Foundation::{BOOL, HWND, LPARAM, POINT, RECT, SYSTEMTIME},
     Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
+        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     },
     System::{
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::GetLocalTime,
     },
     UI::{
-        HiDpi::GetDpiForSystem,
+        HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::{
             GetClassNameW, GetClientRect, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
             GetSystemMetrics, IsIconic, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
@@ -23,36 +24,102 @@ pub struct Desktop {
     pub center: i32,
     pub top: i32,
     pub scale: f32,
+    // Full monitor in signed virtual-screen coordinates, including reserved strips.
+    bounds: RECT,
 }
 
 impl Desktop {
     pub fn read() -> Self {
-        // The primary monitor always contains the origin. Its work area excludes
-        // reserved strips such as a taskbar along the top or left.
+        let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+        Self::monitor(primary).unwrap_or_else(|| {
+            let bounds = RECT {
+                right: unsafe { GetSystemMetrics(SM_CXSCREEN) },
+                bottom: unsafe { GetSystemMetrics(SM_CYSCREEN) },
+                ..Default::default()
+            };
+            Self::from_area(bounds, bounds, unsafe { GetDpiForSystem() })
+        })
+    }
+
+    /// The primary display owns the origin. Use geometry for the remaining
+    /// order because the enumeration order can change on a dock or wake.
+    pub fn all() -> Vec<Self> {
+        unsafe extern "system" fn visit(
+            monitor: HMONITOR,
+            _: HDC,
+            _: *mut RECT,
+            data: LPARAM,
+        ) -> BOOL {
+            if let Some(desktop) = Desktop::monitor(monitor) {
+                // EnumDisplayMonitors calls us synchronously on this thread.
+                unsafe { (*(data.0 as *mut Vec<Desktop>)).push(desktop) };
+            }
+            BOOL(1)
+        }
+        let mut screens = Vec::<Desktop>::new();
+        let ok = unsafe {
+            EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(visit),
+                LPARAM((&mut screens as *mut Vec<Self>) as isize),
+            )
+        };
+        if !ok.as_bool() || !screens.iter().any(|d| d.contains(POINT::default())) {
+            return vec![Self::read()];
+        }
+        screens
+            .sort_unstable_by_key(|d| (!d.contains(POINT::default()), d.bounds.left, d.bounds.top));
+        screens.dedup_by_key(|d| d.bounds);
+        screens
+    }
+
+    fn monitor(handle: HMONITOR) -> Option<Self> {
         let mut monitor = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-        let area = if unsafe { GetMonitorInfoW(primary, &mut monitor) }.as_bool() {
-            monitor.rcWork
-        } else {
-            RECT {
-                right: unsafe { GetSystemMetrics(SM_CXSCREEN) },
-                ..Default::default()
-            }
-        };
-        Self::from_area(area, unsafe { GetDpiForSystem() })
+        if !unsafe { GetMonitorInfoW(handle, &mut monitor) }.as_bool() {
+            return None; // Disconnected during enumeration.
+        }
+        let bounds = monitor.rcMonitor;
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return None;
+        }
+        let (mut x, mut y) = (0, 0);
+        if unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.is_err() || x == 0
+        {
+            x = unsafe { GetDpiForSystem() };
+        }
+        Some(Self::from_area(bounds, monitor.rcWork, x))
     }
 
-    fn from_area(area: RECT, dpi: u32) -> Self {
+    fn from_area(bounds: RECT, area: RECT, dpi: u32) -> Self {
+        let area = if area.right > area.left && area.bottom > area.top {
+            area
+        } else {
+            bounds
+        };
         let width = area.right - area.left;
         let max_scale = (width as f32 / 400.0).clamp(1.0, 4.0);
         Self {
             center: area.left + width / 2,
             top: area.top,
             scale: (dpi as f32 / 96.0).clamp(1.0, max_scale),
+            bounds,
         }
+    }
+
+    pub fn contains(&self, point: POINT) -> bool {
+        (self.bounds.left..self.bounds.right).contains(&point.x)
+            && (self.bounds.top..self.bounds.bottom).contains(&point.y)
+    }
+
+    fn covered_by(&self, client: RECT) -> bool {
+        client.left <= self.bounds.left
+            && client.top <= self.bounds.top
+            && client.right >= self.bounds.right
+            && client.bottom >= self.bounds.bottom
     }
 
     pub fn fullscreen(&self, island: HWND) -> bool {
@@ -74,11 +141,16 @@ impl Desktop {
             let mut origin = POINT::default();
             if GetClientRect(front, &mut rect).is_err()
                 || !ClientToScreen(front, &mut origin).as_bool()
-                || origin.x > 0
-                || origin.y > 0
-                || origin.x + rect.right < GetSystemMetrics(SM_CXSCREEN)
-                || origin.y + rect.bottom < GetSystemMetrics(SM_CYSCREEN)
             {
+                return false;
+            }
+            let client = RECT {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + rect.right,
+                bottom: origin.y + rect.bottom,
+            };
+            if !self.covered_by(client) {
                 return false;
             }
             let mut class = [0u16; 256];
@@ -147,9 +219,65 @@ mod tests {
             right: 840,
             bottom: 600,
         };
-        let desktop = Desktop::from_area(area, 288);
+        let desktop = Desktop::from_area(area, area, 288);
         assert_eq!((desktop.center, desktop.top, desktop.scale), (440, 30, 2.0));
-        assert_eq!(Desktop::from_area(area, 120).scale, 1.25);
+        assert_eq!(Desktop::from_area(area, area, 120).scale, 1.25);
+    }
+
+    #[test]
+    fn left_display_has_its_own_work_area_dpi_and_fullscreen_boundary() {
+        let bounds = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let area = RECT {
+            left: -1880,
+            bottom: 1014,
+            ..bounds
+        };
+        let left = Desktop::from_area(bounds, area, 120);
+        let other = RECT {
+            left: 0,
+            top: 0,
+            right: 2240,
+            bottom: 1400,
+        };
+        let primary = Desktop::from_area(other, other, 144);
+        assert_eq!((left.center, left.scale), (-940, 1.25));
+        assert_eq!((primary.center, primary.scale), (1120, 1.5));
+        assert!(left.contains(POINT { x: -1, y: 0 }));
+        assert!(!left.contains(POINT::default()));
+        assert!(left.covered_by(bounds));
+        assert!(!left.covered_by(area));
+        assert!(!primary.covered_by(bounds));
+        assert!(!left.covered_by(other));
+        let span = RECT {
+            left: bounds.left,
+            ..other
+        };
+        assert!(left.covered_by(span) && primary.covered_by(span));
+    }
+
+    #[test]
+    fn monitor_above_primary_with_top_taskbar() {
+        let bounds = RECT {
+            left: 320,
+            top: -1080,
+            right: 2240,
+            bottom: 0,
+        };
+        let area = RECT {
+            top: -1020,
+            ..bounds
+        };
+        let upper = Desktop::from_area(bounds, area, 192);
+        assert_eq!((upper.center, upper.top, upper.scale), (1280, -1020, 2.0));
+        assert!(upper.contains(POINT { x: 320, y: -1080 }));
+        assert!(!upper.contains(POINT { x: 320, y: 0 }));
+        assert!(!upper.covered_by(area));
+        assert!(upper.covered_by(bounds));
     }
 
     #[test]
