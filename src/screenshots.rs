@@ -1,5 +1,5 @@
 //! Render documentation screenshots from the production UI and sample data.
-//! No screen capture, real clock, current media, notifications or conversation text.
+//! Native captures for Skydive are staged separately and reviewed before publication.
 use crate::{
     appicon,
     chat::{Reply, Status},
@@ -21,24 +21,58 @@ use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 const SCALE: f32 = 2.0;
 
-// A reusable presentation background so dark and light GitHub themes see
-// the same edges. The foreground pixels all come from ui::paint.
+// One horizon palette for the gallery, matching the tray icon.
 fn backdrop(w: u32, h: u32) -> Pixmap {
     let mut p = Pixmap::new(w * 2, h * 2).unwrap();
     let stride = p.width() as usize;
-    for (i, rgb) in p.data_mut().chunks_exact_mut(4).enumerate() {
+    let sky = [
+        [47., 54., 99.],
+        [124., 127., 185.],
+        [214., 160., 173.],
+        [250., 169., 118.],
+    ];
+    let ridges = [[126., 91., 137.], [81., 67., 123.], [43., 48., 91.]];
+    let mix = |a: [f32; 3], b: [f32; 3], v: f32| -> [f32; 3] {
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * v.clamp(0., 1.))
+    };
+    for (i, rgba) in p.data_mut().chunks_exact_mut(4).enumerate() {
         let x = (i % stride) as f32 / stride as f32;
         let y = (i / stride) as f32 / (h * 2) as f32;
-        let light = (-2.2 * ((x - 0.19).powi(2) + (y - 1.08).powi(2))).exp();
-        let blue = (-2.7 * ((x - 1.).powi(2) + (y - 0.33).powi(2))).exp();
-        let noise = ((i as u32).wrapping_mul(2654435761) >> 29) as f32 * 0.38;
-        rgb[0] = (162. + light * 109. - blue * 50. + noise) as u8;
-        rgb[1] = (164. + light * 34. + blue * 4. + noise) as u8;
-        rgb[2] = (239. - light * 92. + blue * 13. + noise) as u8;
-        rgb[3] = 255;
+        let t = ((y * 1.2 + x * 0.22) * 2.7).clamp(0., 2.999);
+        let j = t as usize;
+        let mut c = mix(sky[j], sky[j + 1], t - j as f32);
+        let glow = (-7. * (x - 0.68).powi(2) - 6. * (y - 0.64).powi(2)).exp();
+        c = mix(c, [255., 205., 142.], glow * 0.88);
+        let waves = [
+            0.69 + 0.11 * (6.2 * x - 1.2).sin() - x * 0.06,
+            0.78 + 0.14 * (5.2 * x + 0.8).sin(),
+            0.95 + 0.12 * (5.8 * x - 0.45).sin() - 0.14 * x,
+        ];
+        for (crest, tone) in waves.into_iter().zip(ridges) {
+            let d = y - crest;
+            let tint = mix(tone, [232., 151., 119.], glow * 0.62 - d * 1.65);
+            c = mix(c, tint, ((d * h as f32) * 1.4 + 0.5).clamp(0., 1.) * 0.86);
+        }
+        for k in 0..3 {
+            rgba[k] = c[k].round() as u8;
+        }
+        rgba[3] = 255;
     }
+    rounded(&mut p, 32.);
     p
 }
+
+fn rounded(p: &mut Pixmap, r: f32) {
+    let mut m = tiny_skia::Mask::new(p.width(), p.height()).unwrap();
+    m.fill_path(
+        &crate::draw::round_path(0., 0., p.width() as f32, p.height() as f32, r),
+        tiny_skia::FillRule::Winding,
+        true,
+        Transform::identity(),
+    );
+    p.apply_mask(&m);
+}
+
 fn place(canvas: &mut Pixmap, p: &Pixmap, cx: i32, top: i32) {
     let (w, h) = (p.width() as i32, p.height() as i32);
     let left = cx * 2 - w / 2;
@@ -118,7 +152,7 @@ fn render_docs() {
         ago(14),
     );
     hub.sync_chats(vec![Status::sample(1, Reply::Generating)], ago(10));
-    hub.board.publish(preview, ago(3));
+    hub.board.publish(preview.clone(), ago(3));
     hub.board.publish(
         Activity::new("api.tests", "API tests", Kind::Test)
             .state(State::Failed)
@@ -126,30 +160,55 @@ fn render_docs() {
         now,
     );
 
-    let mut overview = backdrop(856, 424);
-    let compact = draw(&hub, hub.mode(now, icon.is_some()));
+    let mut overview = backdrop(856, 372);
     let list = draw(&hub, Mode::Panel(Page::Activities));
-    place(&mut overview, &compact, 222, 34);
-    place(&mut overview, &list, 222, 94);
+    place(&mut overview, &list, 230, 39);
+    let compact = draw(&hub, hub.mode(now, icon.is_some()));
+    place(&mut overview, &compact, 636, 56);
     let mut chat = Hub::default();
-    for (r, y) in [(Reply::Generating, 43), (Reply::Finished, 109)] {
-        chat.sync_chats(vec![Status::sample(1, r)], now);
-        place(
-            &mut overview,
-            &draw(&chat, chat.mode(now, icon.is_some())),
-            634,
-            y,
-        );
-    }
-    let mut timer = Hub::default();
-    timer.set_timer(&focus, now);
+    chat.sync_chats(vec![Status::sample(1, Reply::Generating)], now);
     place(
         &mut overview,
-        &draw(&timer, Mode::Panel(Page::Focus)),
-        634,
-        186,
+        &draw(&chat, chat.mode(now, icon.is_some())),
+        636,
+        128,
     );
+    let mut build = Hub::default();
+    build.board.publish(
+        Activity::new("checkout.build", "Checkout UI", Kind::Build)
+            .progress(72)
+            .detail("Bundling assets"),
+        ago(14),
+    );
+    place(&mut overview, &draw(&build, Mode::Work), 636, 200);
+    let mut server = Hub::default();
+    server.board.publish(preview, ago(3));
+    place(&mut overview, &draw(&server, Mode::Work), 636, 272);
     overview.save_png(dir.join("overview.png")).unwrap();
+
+    // Two displays sharing a single timer. The panel expands on one only.
+    let mut timer = Hub::default();
+    timer.set_timer(&focus, now);
+    let mut left = backdrop(414, 240);
+    let mut right = backdrop(414, 240);
+    place(&mut left, &draw(&timer, Mode::Panel(Page::Focus)), 207, 20);
+    place(&mut right, &draw(&timer, Mode::Timer), 302, 20);
+    let mut frame_cache = TextCache::default();
+    let mut pair = crate::draw::Canvas::new(856., 274., SCALE, &mut frame_cache);
+    for (x, screen) in [(0, &left), (430, &right)] {
+        pair.rect(x as f32 + 174., 241., 78., 29., 6., 0x454653);
+        pair.rect(x as f32 + 146., 269., 134., 5., 2.5, 0x717481);
+        pair.rect(x as f32, 0., 426., 252., 21., 0x262730);
+        pair.pix.draw_pixmap(
+            (x + 6) * 2,
+            12,
+            screen.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+    pair.pix.save_png(dir.join("displays.png")).unwrap();
     let mut multi = backdrop(856, 372);
     let mut row = backdrop(606, 92);
     let mut chats = Hub::default();
@@ -189,4 +248,37 @@ fn render_docs() {
         place(&mut details, &draw(&hub, Mode::Panel(Page::Detail)), x, 32);
     }
     details.save_png(dir.join("details.png")).unwrap();
+}
+
+// Optional native captures. These are the empty Skydive input field and
+// clock, taken at the same DPI in the center and at the edge of the screen.
+// The rounded aperture excludes everything outside the actual island.
+#[test]
+#[ignore = "requires two reviewed, tightly bounded Skydive captures"]
+fn skydive_gallery() {
+    let dir = Path::new("target/screenshots");
+    let mut gallery = backdrop(856, 192);
+    for (name, x, y) in [("center", 428, 31), ("edge", 223, 111)] {
+        let mut image = Pixmap::load_png(dir.join(format!("input-{name}.png"))).unwrap();
+        let h = image.height() as f32;
+        let w = image.width() as f32;
+        assert!((8.2..8.6).contains(&(w / h)));
+        rounded(&mut image, h / 2.);
+        let scale = 96. / h;
+        let mut frame = Pixmap::new((w * scale).round() as u32, 96).unwrap();
+        let paint = PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bicubic,
+            ..Default::default()
+        };
+        frame.draw_pixmap(
+            0,
+            0,
+            image.as_ref(),
+            &paint,
+            Transform::from_scale(scale, scale),
+            None,
+        );
+        place(&mut gallery, &frame, x, y);
+    }
+    gallery.save_png(dir.join("skydive.png")).unwrap();
 }

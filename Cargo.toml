@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "windows-island"
-version = "0.5.0"
+version = "0.6.1"
 edition = "2021"
 description = "A native activity island and Rust integration host for Windows"
 publish = false
@@ -19,7 +19,7 @@ island-sdk = { path = "crates/island-sdk" }
 tiny-skia = "0.11.4"
 windows = { version = "0.58", features = [
     "Foundation", "Media_Control", "Graphics_Imaging", "Storage_Streams",
-    "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio",
+    "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints", "Win32_System_Com",
     "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT",
     "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_DataExchange",

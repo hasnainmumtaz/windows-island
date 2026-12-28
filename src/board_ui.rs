@@ -105,7 +105,7 @@ fn subtitle(e: &Entry, v: &View) -> String {
     format!("{}  ·  {}", category(e.event.kind), elapsed(e, v))
 }
 
-fn glyph(c: &mut Canvas, v: &View, e: &Entry, x: f32, y: f32) {
+pub(crate) fn glyph(c: &mut Canvas, v: &View, e: &Entry, x: f32, y: f32) {
     let (_, ink) = state(e, v);
     let plate = match ink {
         MINT => 0x142c24,

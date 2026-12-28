@@ -1,70 +1,71 @@
-# Windows Island
+<p align="center">
+  <img src="docs/images/island.png" width="76" height="76" alt="">
+</p>
 
-A native Windows 11 overlay for AI replies, builds, tests and local servers. Check progress at the top of each screen while keyboard focus stays in your editor.
+<h1 align="center">Windows Island</h1>
 
-[Download for Windows x64](https://github.com/hasnainmumtaz/windows-island/releases/latest) · [Rust SDK](docs/DEVELOPERS.md) · [Build and release](CONTRIBUTING.md) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
+<p align="center">
+  Follow AI replies, builds, tests and local servers without leaving your editor.<br>
+  A portable desktop overlay for Windows 11, built in Rust.
+</p>
 
-![A test failure in the compact island, four concurrent activities, ChatGPT generating and finished, and a focus timer](docs/images/overview.png)
+<p align="center">
+  <strong><a href="https://github.com/hasnainmumtaz/windows-island/releases/latest">Download for Windows x64</a></strong>
+  &nbsp; · &nbsp; <a href="#quick-start">Quick start</a>
+  &nbsp; · &nbsp; <a href="docs/DEVELOPERS.md">Rust SDK</a>
+  &nbsp; · &nbsp; <a href="https://github.com/hasnainmumtaz/windows-island/releases">Release notes</a>
+</p>
 
-*Screenshots from the native renderer using sample activities. The compact and expanded states are shown side by side.*
+![Expanded activity list alongside compact views of a failed test, a ChatGPT reply, a build at 72% and a listening server](docs/images/overview.png)
 
-## Get started
+## Quick start
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/hasnainmumtaz/windows-island/releases/latest). Extract both files to a writable folder.
-2. Run **Windows Island.exe**. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the island or the sunset icon in the notification area for settings and exit.
-3. For a first test, start a focus timer or run one of the commands below. The Rust toolchain is only needed for building from source, the Cargo examples or your own Rust integration.
+1. Download the **Windows x64 ZIP** from the [latest release](https://github.com/hasnainmumtaz/windows-island/releases/latest). You need access to this private repository.
+2. Extract both executables into a writable folder and run **Windows Island.exe**. Keep **island-dev.exe** beside it for terminal integrations.
+3. Click the island or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. Start a focus timer to try it, or open **Activities** to see running work.
 
-The portable app adds no startup entry or service. It saves display and tracking preferences to `island-settings.ini` alongside the executable. Settings survive updates. The binaries are unsigned.
+The app runs without an installer, startup entry or background service. It saves preferences alongside the executables. Release binaries are unsigned.
 
-## Using multiple displays
+## Arrange your displays
 
-Windows Island appears at the top center of each connected display by default. Both screens show the same live activities, focus timer and media session, with a single tray icon. Each island uses its own display's scaling and work area.
+Drag the compact island to move it. Each screen remembers its own position. Open the panel on one monitor and the others keep showing the same activity in compact form.
 
-- Click an island to open the panel there. The other screens keep their compact views. Click another island to move the controls.
-- **Ctrl+Alt+Space** opens the panel on the display under your pointer. Use it again to collapse the panel.
-- Right-click and clear **Show on all displays** for primary-only mode. This setting is saved with the other tray preferences.
-- By default a foreground full-screen window hides the island only on the screen it covers. Connecting or disconnecting a monitor updates the layout automatically.
+![Two displays with a shared focus timer at 22 minutes and 27 seconds. The panel is open on the left and the compact timer is near the right edge.](docs/images/displays.png)
 
-## Automatic updates
+| Action | Control |
+| --- | --- |
+| Open the panel on the display under the pointer | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> |
+| Keep the panel open or collapse it | Click the pin or press <kbd>Esc</kbd> to collapse |
+| Adjust the system volume | Scroll over the compact island |
+| Return islands to the top center | Right-click → **Reset island positions** |
+| Use only the primary display | Right-click → clear **Show on all displays** |
 
-**From v0.4.0**, the portable app checks this private repository shortly after launch and every 15 minutes while running. Older installations need a one-time manual upgrade. Exit the island from the tray and replace both executables with those from the latest ZIP.
+Right-click the island or the sunset icon in the system tray for settings. By default, a full-screen app hides only the island on that display.
 
-1. Install [GitHub CLI](https://cli.github.com/) in its default Program Files location. Sign in once using `gh auth login --hostname github.com` with an account that can read this private repository. If you already have access, keep your existing sign-in.
-2. Keep the filename **Windows Island.exe** and run it from a writable folder. The updater uses the CLI's existing authentication. Windows Island does not save a GitHub token.
-3. Right-click the island or tray icon to see the installed version and check status. **Check for updates** looks now and applies any eligible update. **Update automatically** controls scheduled checks. Turning it off cancels any pending automatic install. Manual checks still work.
+### Skydive
 
-The app installs only a higher stable `vX.Y.Z` from the configured private repository. It compares the ZIP with the SHA-256 digest from GitHub's asset metadata, checks the exact pair of x64 executables and matches the app's Windows version to the tag. This trusts whoever can publish releases to this repository. The checksum is not a publisher signature.
+Open Skydive to dock its native controls inside the island. Drag the Skydive bar to move them together. Near an edge, the clock and activity indicator move to the side with room. Click either to open the panel below the controls.
 
-The restart waits for the panel to close, full-screen suppression to end and active replies, timers and jobs to settle. Server watchers and media can continue. After ten quiet seconds it replaces both executables and restarts. Current settings stay in place. Activity history is in memory and resets on restart. The previous pair stays in `.island-previous`. A failed startup triggers rollback and turns automatic updates off.
+![Two Windows captures of the Skydive text field. The clock and activity indicator flank the centered field and move to its right at the left edge.](docs/images/skydive.png)
 
-If a check fails, the current app keeps running. Check `gh auth status`, access to the private repository and write permissions in the install folder. Development binaries under `target` use the name `windows-island.exe` and skip updates.
+The island follows the voice controls between displays, too. Minimize Skydive to restore your saved position, or clear **Dock Skydive** to keep the overlays separate. Use Skydive itself to mute the microphone or stop a task.
 
-## Track your work
+### ChatGPT replies
 
-| Activity | How to connect it | What you see |
-| --- | --- | --- |
-| ChatGPT | Use the Windows desktop app with **Track ChatGPT replies** enabled | See how many replies are generating or finished. Select a chat row to return to its window. |
-| Builds and tests | Wrap the command in `island-dev` or publish from Rust | Running, elapsed time and exit status. The SDK can also supply progress. |
-| Local servers | Give `island-dev serve` one loopback port | Listening or Offline. Open a recognized HTTP preview from its detail view. |
-| Focus and media | Open Focus or start playback in a compatible Windows player | A countdown, media controls and system volume |
+Keep each conversation in a separate ChatGPT desktop window. The island counts replies in progress and marks finished ones with a check. Select a chat in **Activities** to return to its window. The **+N** badge opens the list of other activities.
 
-Click the **+N** badge to see concurrent work. Failures and new results get up to eight seconds of prominence. Scroll the activity list to page through it. **Clear done** removes successes and cancellations. Dismiss failures individually. A new update to the same ID replaces that row. The board retains up to 32 external activities in memory.
+<details>
+<summary>View simultaneous replies and detection limits</summary>
 
-![Build detail with a progress bar and server detail showing a localhost port and the Open action](docs/images/details.png)
+![Three ChatGPT windows with two replies generating and one finished](docs/images/chats.png)
 
-## Parallel ChatGPT replies
+**Track ChatGPT replies** uses English composer buttons exposed through Windows UI Automation. The numbers identify windows for the current session. Hidden conversations sharing a composer and browser tabs cannot be counted independently. **Finished** means generation stopped, including after a cancellation or error.
 
-The compact island uses the ChatGPT icon when available. With several ChatGPT windows, the first count shows replies still generating. A checkmark counts completed replies. A separate **+N** counts other activities when the ChatGPT summary leads.
+</details>
 
-![A single reply, three replies, a mixed state with two generating and one finished, and three completed replies beside the per-window activity list](docs/images/chats.png)
+## Connect your tools
 
-Click the pill to expand **Activities**. Each monitored window gets a number when it first starts generating. The number stays with that window for this session. Click a row to focus its window, or use **×** to dismiss one completed reply. Closing a window removes its row. A new reply in the same window reuses its number.
-
-For independent tracking, keep each conversation in a separate ChatGPT desktop window with its composer accessible. The island cannot count hidden conversations sharing the same composer. Switching threads in a window can interrupt detection. Numbers identify windows, and do not reveal conversation titles.
-
-## From your terminal
-
-Set the CLI path to your extracted folder. Run these examples from a Rust project in PowerShell. The server command watches an existing TCP listener until Ctrl+C.
+Run commands from your project directory in PowerShell. Adjust the path to your installation.
 
 ```powershell
 $dev = 'D:\WindowsIsland\island-dev.exe'
@@ -73,40 +74,23 @@ $dev = 'D:\WindowsIsland\island-dev.exe'
 & $dev serve 5173 --title "Storefront preview"
 ```
 
-Use separate terminals for parallel work. Build and test commands keep their terminal output and exit codes even when the overlay is closed. The island only tracks the commands and ports you specify. A listening TCP socket does not guarantee a healthy web application.
+Builds and tests keep their terminal output and exit codes. The last command watches an existing local TCP port until <kbd>Ctrl</kbd> + <kbd>C</kbd>. A listening port indicates that connections are accepted. It does not establish application health.
 
-## From Rust
+<details>
+<summary>View a build and a local preview</summary>
 
-Add the [SDK](crates/island-sdk) to your project. From a sibling checkout, run `cargo add island-sdk --path ../windows-island/crates/island-sdk`. With the desktop app running, publish complete snapshots under a stable ID.
+![Build progress supplied by the SDK and a local server with an Open action for port 5173](docs/images/details.png)
 
-```rust
-use island_sdk::{Activity, Kind, State};
+The [Rust SDK](docs/DEVELOPERS.md#publish-from-another-rust-project) lets your tool publish a percentage, a description and a final result under one activity ID. Try the [sample pipeline](docs/DEVELOPERS.md#try-it-in-17-seconds) or [build a different island](docs/DEVELOPERS.md#build-a-different-island) on the same core.
 
-fn main() -> Result<(), island_sdk::Error> {
-    let build = Activity::new("shop.assets", "Storefront", Kind::Build);
-    build.clone().detail("Bundling images").progress(72).publish()?;
-    // Send the next update from your build completion callback.
-    build.state(State::Succeeded).detail("Assets ready").publish()
-}
-```
+</details>
 
-For a 17-second demonstration with a failed test and a successful retry, run `cargo run --locked -p island-sdk --example pipeline` in this checkout. The demo clears its rows on completion. See the [integration guide](docs/DEVELOPERS.md) for examples and the [workspace map](docs/DEVELOPERS.md#build-a-different-island) for building another interface on the same Rust core.
+## Updates and privacy
 
-## Controls and privacy
+- **Updates** use your existing [GitHub CLI](https://cli.github.com/) sign-in. Check the installed version in the tray menu. See [setup and recovery](docs/UPDATES.md) for automatic updates, verification and rollback.
+- **ChatGPT and Skydive** provide window or control metadata. Windows Island does not read your messages, capture the screen or start the microphone. [Skydive's own permissions](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still apply.
+- **Developer activity** travels through local Windows messages. Keep sensitive data out of activity labels. Turn off **Accept developer activities** to stop receiving them.
 
-- Pin the panel to keep it open. Press **Esc** to collapse it. Scroll over the compact island to adjust volume. The global shortcut is available if another app has not reserved it.
-- ChatGPT status comes from English composer buttons exposed through Windows UI Automation. The watcher does not read message text or window titles. **Finished** means generation mode ended. Cancellation, errors or switching conversations may look the same. Very brief replies, browser tabs and windows without accessible controls can be missed.
-- Tool updates travel through local Windows messages. Apps on the same desktop that can send these messages may replace a tool ID. Use non-sensitive labels. The receiver accepts a numeric loopback port for the Open action. It does not run publisher commands. Disable **Accept developer activities** to clear and stop receiving tool updates.
-- Windows Island is independent of OpenAI. ChatGPT and the Blossom logo belong to OpenAI. The overlay loads the icon locally from the installed desktop app when available.
+[Build from source](CONTRIBUTING.md#build-on-windows) · [Contribute](CONTRIBUTING.md#make-an-update) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
 
-## Build locally
-
-Use Windows x64, stable Rust MSVC, the Visual Studio C++ Build Tools and the Windows SDK.
-
-```powershell
-cargo test --workspace --locked
-cargo build --workspace --locked --release
-.\target\release\windows-island.exe
-```
-
-[Development and release instructions](CONTRIBUTING.md) cover testing, screenshots, packaging and version tags.
+Windows Island is independent of OpenAI. ChatGPT, Skydive and their marks belong to OpenAI. The activity and display examples use sample data rendered by the Windows app. The Skydive examples use captured Windows controls.

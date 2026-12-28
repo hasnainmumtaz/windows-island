@@ -276,7 +276,7 @@ impl Window {
             self.visible = show;
         }
     }
-    pub fn render(&mut self, desk: Desktop, pix: &Pixmap) -> Result<()> {
+    pub fn render(&mut self, desk: Desktop, origin: (i32, i32), pix: &Pixmap) -> Result<()> {
         let w = pix.width();
         let h = pix.height();
         if self
@@ -295,8 +295,7 @@ impl Window {
         {
             target.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
         }
-        self.x = desk.center - w as i32 / 2;
-        self.y = desk.top + (9. * desk.scale).round() as i32;
+        (self.x, self.y) = origin;
         self.scale = desk.scale;
         self.width = w as f32 / self.scale;
         self.height = h as f32 / self.scale;

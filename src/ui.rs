@@ -546,3 +546,122 @@ fn player(c: &mut Canvas, v: &View) {
     );
     c.play(296., 93., 0.97, t.playing, 0x121214);
 }
+
+/// A single surface behind the native controls. Expanded pages use the same
+/// content and click coordinates as the standalone panel, below the dock.
+pub fn docked(
+    cache: &mut TextCache,
+    scale: f32,
+    v: &View,
+    dock: crate::skydive::Dock,
+    mode: Mode,
+    bounds: (f32, f32),
+    fade: f32,
+) -> Pixmap {
+    let extra = if matches!(mode, Mode::Panel(_)) {
+        ((bounds.1 - 40.) / (mode.size().1 - 40.)).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let w = dock.width.max(bounds.0.min(372.) * extra);
+    let h = dock.height + extra * mode.size().1;
+    let mut c = Canvas::new(w, h, scale, cache);
+    let inset = 1. / scale;
+    let radius = (h / 2.).min(28.);
+    let edge = round_path(0., 0., w, h, radius);
+    let inner = round_path(inset, inset, w - 2. * inset, h - 2. * inset, radius - inset);
+    let hover = v.hover == Button::Expand;
+    c.gradient(
+        &edge,
+        (0., 0.),
+        (0., h),
+        if hover { 0x747479 } else { 0x48484c },
+        0x212124,
+    );
+    c.gradient(
+        &inner,
+        (0., 0.),
+        (w * 0.27, h),
+        if hover { 0x202023 } else { 0x141416 },
+        0x080809,
+    );
+    let y = dock.row_y;
+    let (clock, x) = dock.slots(w);
+    c.label(
+        &v.info.time,
+        clock - 31.,
+        y - 0.5,
+        62.,
+        12.,
+        Bold,
+        WHITE,
+        true,
+    );
+    if let Mode::Sound = mode {
+        if let Some(s) = v.sound {
+            c.speaker(x - 14., y, s.muted, s.percent, LIGHT);
+            c.label(
+                &format!("{}%", s.percent),
+                x - 3.,
+                y,
+                33.,
+                12.,
+                Bold,
+                WHITE,
+                true,
+            );
+        }
+    } else if let Some(e) = v.hub.board.lead(v.now) {
+        crate::board_ui::glyph(&mut c, v, e, x - 11., y);
+        let count = v.hub.board.len();
+        if count > 1 {
+            c.label(&count.to_string(), x + 5., y, 21., 13., Bold, WHITE, true);
+        } else if e.finished() {
+            if e.event.state == island_core::State::Failed {
+                c.label("!", x + 4., y, 22., 16., Bold, 0xff897f, true);
+            } else {
+                c.line(
+                    &[(x + 7., y), (x + 11., y + 4.), (x + 18., y - 4.)],
+                    1.7,
+                    WHITE,
+                );
+            }
+        } else {
+            for k in 0..3 {
+                let phase = (v.elapsed * 4. - k as f32 * 0.9).sin();
+                c.dot(
+                    x + 7. + k as f32 * 5.,
+                    y,
+                    1.5,
+                    blend(0x646468, WHITE, phase * 0.5 + 0.5),
+                );
+            }
+        }
+    } else if let Some((n, ac)) = v.info.battery {
+        c.label(&format!("{n}%"), x - 30., y, 34., 11.5, Bold, LIGHT, true);
+        c.battery(x + 16., y, n, ac);
+    } else {
+        c.sun(x, y, 10., 0x101012);
+    }
+    if let Mode::Panel(page) = mode {
+        let (pw, ph) = mode.size();
+        c.rect(18., dock.height - 0.5, w - 36., 1., 0.5, 0x303034);
+        if extra > 0.75 {
+            let mut layer = Canvas::new(pw, ph, scale, c.cache);
+            panel(&mut layer, v, page);
+            let paint = PixmapPaint {
+                opacity: (fade * (extra - 0.75) * 4.).clamp(0., 1.),
+                ..Default::default()
+            };
+            c.pix.draw_pixmap(
+                ((w - pw) * scale / 2.).round() as i32,
+                (dock.height * scale).round() as i32,
+                layer.pix.as_ref(),
+                &paint,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    c.pix
+}

@@ -158,6 +158,14 @@ fn native_window_lifecycle() {
         );
         let exe = std::env::var_os("ISLAND_TEST_EXE")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_windows-island").into());
+        // Use an isolated, writable copy. Never save a test drag into the
+        // installation or depend on the user's own Skydive/monitor settings.
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("windows-island.exe");
+        std::fs::copy(&exe, &binary).unwrap();
+        std::fs::write(temp.path().join("island-settings.ini"),
+            "dock_skydive=false\ntrack_chat=false\nall_displays=true\nshow_volume=false\nhide_fullscreen=false\n").unwrap();
+        let exe = binary;
         let mut app = Process(Command::new(&exe).spawn().unwrap());
         let hwnd = wait(|| locate().filter(|h| IsWindowVisible(*h).as_bool()));
         let pid = app.0.id();
@@ -179,6 +187,12 @@ fn native_window_lifecycle() {
         let primary = *views.last().unwrap();
         let px = |n| primary.px(n);
         for &view in &views {
+            // A live reply can start an animation during the initial survey.
+            // Allow the transition to finish before checking the resting size.
+            if !view.compact() {
+                wait(|| view.compact().then_some(()));
+                sleep(Duration::from_millis(260));
+            }
             let r = rect(view.hwnd);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             assert!(view.compact());
@@ -290,6 +304,36 @@ fn native_window_lifecycle() {
             assert_ne!(r.right - r.left, view.px(280.), "failure was not dismissed");
         }
         println!("Published tasks, opened the activities panel and dismissed a failure");
+        // A real drag is relative to the moving client area. Move the
+        // primary and verify secondary windows are unaffected.
+        let start = rect(hwnd);
+        let before: Vec<_> = views.iter().map(|v| rect(v.hwnd)).collect();
+        let dx = px(60.);
+        let dy = px(50.);
+        let point = |x: i32, y: i32| LPARAM((x | (y << 16)) as isize);
+        let down = point(px(45.), px(19.));
+        PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), down).unwrap();
+        PostMessageW(
+            hwnd,
+            WM_MOUSEMOVE,
+            WPARAM(1),
+            point(px(45.) + dx, px(19.) + dy),
+        )
+        .unwrap();
+        wait(|| {
+            let r = rect(hwnd);
+            ((r.left - start.left - dx).abs() <= 1 && (r.top - start.top - dy).abs() <= 1)
+                .then_some(())
+        });
+        PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), down).unwrap();
+        sleep(Duration::from_millis(280));
+        assert!(primary.compact(), "drag became a click");
+        let moved = rect(hwnd);
+        for (i, view) in views.iter().enumerate() {
+            if view.hwnd != hwnd {
+                assert_eq!(before[i], rect(view.hwnd));
+            }
+        }
         let mut second = Process(Command::new(&exe).spawn().unwrap());
         let status = wait(|| second.0.try_wait().unwrap());
         assert!(status.success());
@@ -303,5 +347,16 @@ fn native_window_lifecycle() {
         assert!(locate().is_none());
         assert!(mirrors(pid).is_empty());
         println!("Clean exit verified");
+        let mut reopened = Process(Command::new(&exe).spawn().unwrap());
+        let hwnd = wait(|| {
+            locate().filter(|h| belongs_to(*h, reopened.0.id()) && IsWindowVisible(*h).as_bool())
+        });
+        wait(|| {
+            let r = rect(hwnd);
+            ((r.left - moved.left).abs() <= 1 && (r.top - moved.top).abs() <= 1).then_some(())
+        });
+        PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        assert!(wait(|| reopened.0.try_wait().unwrap()).success());
+        println!("Standalone drag persisted after restart without moving the other displays");
     }
 }
