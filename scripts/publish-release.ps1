@@ -44,7 +44,7 @@ if ($LASTEXITCODE -or (git -C $root status --porcelain --untracked-files=no)) {
     throw 'Use a clean checkout of the release commit.'
 }
 & "$PSScriptRoot/check-release.ps1" -Tag $Tag -Commit $sha
-$release = Invoke-ReleaseGh release view $Tag --repo $repo --json isDraft,isPrerelease,assets,tagName | ConvertFrom-Json
+$release = Invoke-ReleaseGh release view $Tag --repo $repo --json 'isDraft,isPrerelease,assets,tagName' | ConvertFrom-Json
 if (!$release.isDraft -or $release.isPrerelease -or $release.tagName -cne $Tag) {
     throw 'Expected the exact stable release draft.'
 }
