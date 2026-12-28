@@ -120,6 +120,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run after scripts/package.ps1 to validate the release without executing it"]
+    fn local_package() {
+        use std::{fs, path::Path};
+
+        let version: Version = env!("CARGO_PKG_VERSION").parse().unwrap();
+        let name = format!("Windows-Island-v{version}-windows-x64.zip");
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/dist");
+        let manifest = fs::read_to_string(dist.join(format!("{name}.sha256"))).unwrap();
+        let (digest, filename) = manifest
+            .trim_end()
+            .split_once("  ")
+            .expect("SHA256 sidecar");
+        assert_eq!(filename, name, "checksum must identify this exact archive");
+
+        let zip = fs::File::open(dist.join(&name)).unwrap();
+        let size = zip.metadata().unwrap().len();
+        assert!(
+            (1..=16 * 1024 * 1024).contains(&size),
+            "release exceeds the 16 MiB download limit"
+        );
+        let mut bytes = Vec::new();
+        zip.take(size + 1).read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes.len() as u64, size);
+
+        // Use the updater's digest, layout, per-file limits and PE checks.
+        // Staging inspects the launcher's version resource as data.
+        let pkg = Package {
+            version,
+            bytes,
+            digest: digest.to_owned(),
+        };
+        let pair = verify(&pkg).expect("updater must accept the packaged executables");
+        let root = tempfile::tempdir().unwrap();
+        let _staged = crate::update::install::stage(root.path(), pkg.version, &pair)
+            .expect("packaged app version must match Cargo.toml");
+        println!("Verified {name} and staged both executables");
+    }
+
+    #[test]
     fn rejects_unexpected_names_and_links() {
         for name in ["other.exe", "../island-dev.exe", "bin/island-dev.exe"] {
             assert!(verify(&fixture(name, &exe())).is_err());

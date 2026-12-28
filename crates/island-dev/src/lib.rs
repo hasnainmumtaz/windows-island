@@ -233,11 +233,18 @@ mod tests {
         for (code, state) in [(0, State::Succeeded), (17, State::Failed)] {
             let mut command = if cfg!(windows) {
                 let mut command = Command::new("cmd.exe");
-                command.args(["/d", "/c", "exit", &code.to_string()]);
+                command.args([
+                    "/d",
+                    "/c",
+                    "if",
+                    "private-arg-marker==private-arg-marker",
+                    "exit",
+                    &code.to_string(),
+                ]);
                 command
             } else {
                 let mut command = Command::new("sh");
-                command.args(["-c", &format!("exit {code}")]);
+                command.args(["-c", &format!("exit {code}"), "private-arg-marker"]);
                 command
             };
             command.env("ISLAND_PRIVATE_EXAMPLE", "never-forward-this");
@@ -252,6 +259,7 @@ mod tests {
             assert_eq!(last.kind, Kind::Test);
             assert!(last.detail.contains('s'));
             assert!(!format!("{seen:?}").contains("never-forward-this"));
+            assert!(!format!("{seen:?}").contains("private-arg-marker"));
         }
     }
 

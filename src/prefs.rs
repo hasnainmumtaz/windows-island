@@ -21,6 +21,7 @@ pub struct Preferences {
     pub auto_update: bool,
     pub all_displays: bool,
     positions: [Option<(u16, u16)>; DISPLAYS],
+    displays: [Option<u128>; DISPLAYS],
 }
 
 impl Default for Preferences {
@@ -35,6 +36,7 @@ impl Default for Preferences {
             auto_update: true,
             all_displays: true,
             positions: [None; DISPLAYS],
+            displays: [None; DISPLAYS],
         }
     }
 }
@@ -55,8 +57,56 @@ impl Preferences {
         }
     }
 
+    pub fn set_display_position(&mut self, index: usize, id: Option<u128>, x: f32, y: f32) {
+        self.set_position(index, x, y);
+        if self.position(index).is_some() {
+            self.displays[index] = id;
+        }
+    }
+
+    // The drawing surfaces still follow Windows' primary-first order. Match
+    // saved coordinates by monitor, keeping disconnected ones after the live
+    // slots. A legacy position has no identity until first seen at its index.
+    pub fn align_displays(&mut self, current: impl Iterator<Item = Option<u128>>) -> bool {
+        let old = *self;
+        let mut pending = old.positions;
+        self.reset_positions();
+        let mut next = 0;
+        for (index, id) in current.take(DISPLAYS).enumerate() {
+            next += 1;
+            let source = id
+                .and_then(|id| old.displays.iter().position(|saved| *saved == Some(id)))
+                .or_else(|| old.displays[index].is_none().then_some(index));
+            if let Some(position) = source.and_then(|slot| pending[slot].take()) {
+                self.positions[index] = Some(position);
+                self.displays[index] = id;
+            }
+        }
+        // An offline legacy slot cannot be identified yet. Preserve its
+        // original index even when intermediate displays have no saved position.
+        for (slot, position) in pending.iter_mut().enumerate().skip(next) {
+            if old.displays[slot].is_none() {
+                self.positions[slot] = position.take();
+            }
+        }
+        for (slot, position) in pending.into_iter().enumerate() {
+            if let Some(position) = position {
+                while next < DISPLAYS && self.positions[next].is_some() {
+                    next += 1;
+                }
+                if next == DISPLAYS {
+                    break;
+                }
+                self.positions[next] = Some(position);
+                self.displays[next] = old.displays[slot];
+            }
+        }
+        *self != old
+    }
+
     pub fn reset_positions(&mut self) {
         self.positions.fill(None);
+        self.displays.fill(None);
     }
 
     fn parse(text: &str) -> io::Result<Self> {
@@ -86,6 +136,18 @@ impl Preferences {
                 .trim()
                 .to_ascii_lowercase();
             let key = key.trim().to_ascii_lowercase();
+            if let Some(index) = key
+                .strip_prefix("display_")
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|i| *i < DISPLAYS && key == format!("display_{i}"))
+            {
+                if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                prefs.displays[index] =
+                    Some(u128::from_str_radix(&value, 16).map_err(|_| invalid())?);
+                continue;
+            }
             if let Some(index) = key
                 .strip_prefix("position_")
                 .and_then(|s| s.parse::<usize>().ok())
@@ -139,6 +201,10 @@ impl Preferences {
         settings.extend((0..DISPLAYS).map(|i| {
             let value = self.position(i).map(|(x, y)| format!("{x},{y}"));
             (format!("position_{i}"), value, false)
+        }));
+        settings.extend((0..DISPLAYS).map(|i| {
+            let value = self.displays[i].map(|id| format!("{id:032x}"));
+            (format!("display_{i}"), value, false)
         }));
         let mut out = String::new();
         let mut lines = old.trim_start_matches('\u{feff}').lines().peekable();
@@ -327,6 +393,71 @@ mod tests {
             assert_eq!(Preferences::parse(&text).unwrap(), prefs);
             assert_eq!(prefs.render(&text), text);
         }
+    }
+
+    #[test]
+    fn corrupt_identity_is_not_reassigned_like_a_legacy_position() {
+        for id in ["", "123", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+            assert!(Preferences::parse(&format!("position_0=0.3,0.1\ndisplay_0={id}")).is_err());
+        }
+    }
+
+    #[test]
+    fn display_identity_migrates_legacy_slots_and_tracks_primary_swap() {
+        let mut prefs = Preferences::parse("position_0=0.25,0.5\nposition_1=0.75,0.25\n").unwrap();
+        let a = Some(1);
+        let b = Some(2);
+        assert!(prefs.align_displays([a, b].into_iter()));
+        let mut prefs = Preferences::parse(&prefs.render("")).unwrap();
+        assert!(!prefs.align_displays([a, b].into_iter()));
+        assert!(prefs.align_displays([b, a].into_iter()));
+        assert_eq!(prefs.position(0), Some((0.75, 0.25)));
+        assert_eq!(prefs.position(1), Some((0.25, 0.5)));
+        prefs.reset_positions();
+        assert_eq!(prefs, Preferences::default());
+    }
+
+    #[test]
+    fn sparse_legacy_position_waits_for_its_original_display_index() {
+        let mut prefs = Preferences::default();
+        prefs.set_position(2, 0.25, 0.5);
+        assert!(!prefs.align_displays([Some(1)].into_iter()));
+        prefs.align_displays([Some(1), Some(2), Some(3)].into_iter());
+        prefs.align_displays([Some(3), Some(2), Some(1)].into_iter());
+        assert_eq!(prefs.position(0), Some((0.25, 0.5)));
+        assert_eq!(prefs.position(1), None);
+    }
+
+    #[test]
+    fn removed_middle_display_keeps_its_position_until_reconnected() {
+        let mut prefs = Preferences::default();
+        let [a, b, c, d] = [Some(100), Some(200), Some(300), Some(400)];
+        prefs.set_display_position(0, a, 0.1, 0.1);
+        prefs.set_display_position(1, b, 0.2, 0.2);
+        prefs.set_display_position(2, c, 0.3, 0.3);
+        prefs.align_displays([a, c].into_iter());
+        assert_eq!(prefs.position(1), Some((0.3, 0.3)));
+        prefs.align_displays([d, a, c].into_iter());
+        assert_eq!(prefs.position(0), None);
+        prefs.set_display_position(0, d, 0.4, 0.4);
+        let mut prefs = Preferences::parse(&prefs.render("")).unwrap();
+        prefs.align_displays([c, d, b, a].into_iter());
+        assert_eq!(prefs.position(0), Some((0.3, 0.3)));
+        assert_eq!(prefs.position(1), Some((0.4, 0.4)));
+        assert_eq!(prefs.position(2), Some((0.2, 0.2)));
+        assert_eq!(prefs.position(3), Some((0.1, 0.1)));
+    }
+
+    #[test]
+    fn unidentified_display_cannot_take_a_known_monitors_position() {
+        let mut prefs = Preferences::default();
+        prefs.set_display_position(0, Some(10), 0.5, 0.5);
+        prefs.align_displays([None].into_iter());
+        assert_eq!(prefs.position(0), None);
+        prefs.set_display_position(0, None, 0.1, 0.1);
+        assert!(!prefs.align_displays([None].into_iter()));
+        prefs.align_displays([Some(10)].into_iter());
+        assert_eq!(prefs.position(0), Some((0.5, 0.5)));
     }
 
     #[test]

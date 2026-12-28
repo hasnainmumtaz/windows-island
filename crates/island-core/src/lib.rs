@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A tool can only replace its own published IDs, never a host-owned activity.
+/// Tool IDs share a local namespace. Tool publishers cannot replace host-owned activities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     Local(&'static str),

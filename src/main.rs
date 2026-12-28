@@ -201,6 +201,18 @@ impl From<&island_core::Entry> for Displayed {
     }
 }
 
+fn server_port(displayed: Option<&Displayed>, current: Option<&island_core::Entry>) -> Option<u16> {
+    let entry = current?;
+    if entry.event.kind == Kind::Server
+        && entry.event.state == State::Ready
+        && displayed? == &Displayed::from(entry)
+    {
+        entry.event.port
+    } else {
+        None
+    }
+}
+
 // A click opens the panel on release. Crossing the drag threshold changes
 // only the standalone position of the display where the gesture began.
 struct Grab {
@@ -469,8 +481,7 @@ impl App {
             return Button::ShowChat;
         }
         let b = button(mode, self.focus.phase, x, y);
-        if matches!(b, Button::OpenServer | Button::Acknowledge)
-            && self.hub.detail().map(Displayed::from) != self.display_detail
+        if b == Button::Acknowledge && self.hub.detail().map(Displayed::from) != self.display_detail
         {
             return Button::None;
         }
@@ -492,11 +503,7 @@ impl App {
                 }
             }
             Button::OpenServer
-                if self.hub.detail().is_none_or(|e| {
-                    e.event.kind != Kind::Server
-                        || e.event.port.is_none()
-                        || e.event.state != State::Ready
-                }) =>
+                if server_port(self.display_detail.as_ref(), self.hub.detail()).is_none() =>
             {
                 Button::None
             }
@@ -585,12 +592,7 @@ impl App {
             }
             Button::OpenServer => {
                 // Never execute a publisher-supplied command, URL or hostname.
-                if let Some(port) = self
-                    .hub
-                    .detail()
-                    .filter(|e| e.event.kind == Kind::Server && e.event.state == State::Ready)
-                    .and_then(|e| e.event.port)
-                {
+                if let Some(port) = server_port(self.display_detail.as_ref(), self.hub.detail()) {
                     let url = HSTRING::from(format!("http://127.0.0.1:{port}/"));
                     unsafe {
                         windows::Win32::UI::Shell::ShellExecuteW(
@@ -660,7 +662,8 @@ impl App {
         }
         self.dirty = true;
         if let Some((x, y)) = g.pending {
-            self.prefs.set_position(g.screen, x, y);
+            self.prefs
+                .set_display_position(g.screen, screen.desk.identity, x, y);
             self.settings.save(&self.prefs);
         } else {
             self.press(&screen.window, g.click, 0.);
@@ -819,6 +822,12 @@ impl App {
                 }
             }
             if surfaces::reconcile(screens, self.prefs.all_displays, &self.hub) {
+                // A retained window may now represent a different display.
+                if self.grab.take().is_some() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 if self.panel >= screens.len() {
                     self.close();
                     self.panel = 0;
@@ -826,6 +835,12 @@ impl App {
                 self.dirty = true;
                 self.next_poll = now;
                 self.next_dock = now;
+            }
+            if self
+                .prefs
+                .align_displays(screens.iter().map(|s| s.desk.identity))
+            {
+                self.settings.save(&self.prefs);
             }
             if info != self.info {
                 self.dirty = true;
@@ -871,6 +886,7 @@ impl App {
             let native = if self.prefs.dock_skydive && self.visible {
                 self.follow.read()
             } else {
+                self.follow = skydive::Follow::default();
                 skydive::Controls::default()
             };
             for screen in screens.iter_mut() {
@@ -1065,5 +1081,38 @@ impl App {
         } else {
             150
         })
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    use island_core::{Activity, Board};
+
+    #[test]
+    fn server_click_requires_the_same_ready_instance_and_port_as_painted() {
+        let mut board = Board::new();
+        let now = Instant::now();
+        let key = Key::Tool("app".into());
+        let ready = |port| {
+            Activity::new("app", "app", Kind::Server)
+                .state(State::Ready)
+                .port(port)
+        };
+        assert!(board.publish(ready(3000), now));
+        let displayed = Displayed::from(board.get(&key).unwrap());
+        let click = |b: &Board| server_port(Some(&displayed), b.get(&key));
+        assert_eq!(click(&board), Some(3000));
+        assert_eq!(server_port(None, board.get(&key)), None);
+        assert!(board.publish(ready(3001), now));
+        assert_eq!(click(&board), None);
+        assert!(board.publish(ready(3000).state(State::Running), now));
+        assert_eq!(click(&board), None);
+        assert!(board.remove(&key));
+        assert_eq!(click(&board), None);
+        assert!(board.publish(ready(3000), now + ms(1)));
+        assert_eq!(click(&board), None);
+        let refreshed = Displayed::from(board.get(&key).unwrap());
+        assert_eq!(server_port(Some(&refreshed), board.get(&key)), Some(3000));
     }
 }
