@@ -31,8 +31,9 @@ pub(super) struct Package {
     pub digest: String,
 }
 
-struct Asset {
-    version: Version,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Asset {
+    pub version: Version,
     id: u64,
     size: u64,
     digest: String,
@@ -162,7 +163,7 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
     }))
 }
 
-pub(super) fn fetch(current: Version) -> Result<Option<Package>, &'static str> {
+pub(super) fn latest(current: Version) -> Result<Option<Asset>, &'static str> {
     let dir = cli_dir()?;
     let json = |suffix: &str| -> Result<Value, &'static str> {
         let data = api(&dir, &format!("repos/{REPO}{suffix}"), None)?;
@@ -171,17 +172,24 @@ pub(super) fn fetch(current: Version) -> Result<Option<Package>, &'static str> {
     if !trusted_repo(&json("")?) {
         return Err("Unexpected GitHub repository");
     }
-    let Some(asset) = select(&json("/releases/latest")?, current)? else {
-        return Ok(None);
-    };
+    select(&json("/releases/latest")?, current)
+}
+
+pub(super) fn download(asset: &Asset) -> Result<Package, &'static str> {
+    let dir = cli_dir()?;
     // Never use a publisher-supplied download URL or any tag as an argument.
     let endpoint = format!("repos/{REPO}/releases/assets/{}", asset.id);
     let bytes = api(&dir, &endpoint, Some(asset.size))?;
-    Ok(Some(Package {
+    Ok(Package {
         version: asset.version,
         bytes,
-        digest: asset.digest,
-    }))
+        digest: asset.digest.clone(),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn fetch(current: Version) -> Result<Option<Package>, &'static str> {
+    latest(current)?.as_ref().map(download).transpose()
 }
 
 #[cfg(test)]
@@ -200,6 +208,52 @@ mod tests {
                 "digest": format!("sha256:{}", "ba".repeat(32))
             }]
         })
+    }
+
+    #[test]
+    fn changed_release_while_busy_never_downloads_stale_bytes() {
+        use super::super::{prepare, Candidate};
+        let asset = select(&release(), OLD).unwrap().unwrap();
+        let refresh = |new: Option<Asset>| {
+            prepare(PathBuf::new(), asset.clone(), || Ok(new.clone())).unwrap()
+        };
+        assert!(refresh(None).is_none());
+        for replacement in [
+            Asset {
+                version: Version(0, 3, 11),
+                ..asset.clone()
+            },
+            Asset {
+                id: 43,
+                ..asset.clone()
+            },
+            Asset {
+                size: 301,
+                ..asset.clone()
+            },
+            Asset {
+                digest: "ab".repeat(32),
+                ..asset.clone()
+            },
+        ] {
+            assert!(
+                matches!(refresh(Some(replacement.clone())), Some(Candidate::Offered(a)) if a == replacement)
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_offer_expires_during_activity() {
+        use super::super::{Board, Phase, Updates};
+        let mut updates = Updates::new(false);
+        updates.ready = select(&release(), OLD).unwrap();
+        updates.next = Instant::now();
+        updates.quiet_since = Some(Instant::now());
+        assert!(updates
+            .tick(false, true, Phase::Ready, &Board::new())
+            .is_none());
+        assert!(updates.ready.is_none() && updates.quiet_since.is_none());
+        assert!(updates.status().contains("expired"));
     }
 
     #[test]
