@@ -145,7 +145,7 @@ fn run() -> Result<()> {
             drop(app);
             if update.restart(hidden).is_err() {
                 unsafe {
-                    MessageBoxW(None,w!("Unable to restart Windows Island. Check .island-previous in the installation folder."),w!("Windows Island"),MB_ICONERROR|MB_OK);
+                    MessageBoxW(None,w!("Windows Island could not restart. Close any running Island tools. Check .island-previous in the installation folder and restore the previous app and CLI together."),w!("Windows Island"),MB_ICONERROR|MB_OK);
                 }
             }
             return Ok(());
