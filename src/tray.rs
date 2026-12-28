@@ -22,6 +22,7 @@ pub enum Action {
     ToggleDisplays,
     ToggleVolume,
     ToggleChat,
+    ToggleSkydive,
     ToggleDev,
     ToggleUpdates,
     CheckUpdates,
@@ -159,6 +160,11 @@ impl Tray {
                 Action::ToggleChat,
                 check(prefs.track_chat),
                 w!("Track &ChatGPT replies"),
+            ),
+            (
+                Action::ToggleSkydive,
+                check(prefs.dock_skydive),
+                w!("Dock &Skydive"),
             ),
             (
                 Action::ToggleDev,

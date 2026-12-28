@@ -25,6 +25,15 @@ Windows Island appears at the top center of each connected display by default. B
 - Right-click and clear **Show on all displays** for primary-only mode. This setting is saved with the other tray preferences.
 - By default a foreground full-screen window hides the island only on the screen it covers. Connecting or disconnecting a monitor updates the layout automatically.
 
+## Skydive
+
+Open Skydive as usual. With **Dock Skydive** enabled, Windows Island wraps around the native text field or the moving voice logo, label and action buttons. When the controls change screens, the dock follows them. The other monitor keeps its normal compact view. Click the clock or the activity icon to expand the panel below the controls.
+
+- To use the separate overlays again, right-click the island or its tray icon and clear **Dock Skydive**. The setting is saved as `dock_skydive`.
+- Hiding or quitting Windows Island leaves Skydive running independently. Minimize Skydive to restore the usual island. Use Skydive's own controls to mute it or stop a task.
+- This is visual docking. Windows Island checks window identities, visibility and region bounds. It does not read the text field, capture the screen, start the microphone, or send input to Skydive. [Skydive's screen and microphone behavior](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still applies.
+- Docking relies on the current Windows layout. If a future version changes the window identities or stops exposing its control regions, the island may stay separate.
+
 ## Automatic updates
 
 **From v0.4.0**, the portable app checks this private repository shortly after launch and every 15 minutes while running. Older installations need a one-time manual upgrade. Exit the island from the tray and replace both executables with those from the latest ZIP.
@@ -35,7 +44,7 @@ Windows Island appears at the top center of each connected display by default. B
 
 The app installs only a higher stable `vX.Y.Z` from the configured private repository. It compares the ZIP with the SHA-256 digest from GitHub's asset metadata, checks the exact pair of x64 executables and matches the app's Windows version to the tag. This trusts whoever can publish releases to this repository. The checksum is not a publisher signature.
 
-The restart waits for the panel to close, full-screen suppression to end and active replies, timers and jobs to settle. Server watchers and media can continue. After ten quiet seconds it replaces both executables and restarts. Current settings stay in place. Activity history is in memory and resets on restart. The previous pair stays in `.island-previous`. A failed startup triggers rollback and turns automatic updates off.
+The restart waits for the panel to close, Skydive to undock, full-screen suppression to end and active replies, timers and jobs to settle. Server watchers and media can continue. After ten quiet seconds it replaces both executables and restarts. Current settings stay in place. Activity history is in memory and resets on restart. The previous pair stays in `.island-previous`. A failed startup triggers rollback and turns automatic updates off.
 
 If a check fails, the current app keeps running. Check `gh auth status`, access to the private repository and write permissions in the install folder. Development binaries under `target` use the name `windows-island.exe` and skip updates.
 

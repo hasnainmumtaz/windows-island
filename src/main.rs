@@ -17,6 +17,7 @@ mod model;
 mod presence;
 #[cfg(test)]
 mod screenshots;
+mod skydive;
 mod surfaces;
 mod tray;
 mod ui;
@@ -131,7 +132,7 @@ fn run() -> Result<()> {
         app.update(&mut screens)?;
         if let Some(update) = updates.tick(
             app.prefs.auto_update,
-            app.open || screens.iter().any(|s| s.fullscreen) || app.dragging,
+            app.open || screens.iter().any(|s| s.fullscreen || s.dock.is_some()) || app.dragging,
             app.focus.phase,
             &app.hub.board,
         ) {
@@ -198,6 +199,7 @@ struct App {
     next_info: Instant,
     next_poll: Instant,
     next_draw: Instant,
+    next_dock: Instant,
     collapse: Instant,
     sound_until: Instant,
     charge_until: Instant,
@@ -238,6 +240,7 @@ impl App {
             next_poll: now,
             next_info: now,
             next_draw: now,
+            next_dock: now,
             collapse: now,
             sound_until: now,
             charge_until: now,
@@ -314,6 +317,7 @@ impl App {
             }
             Action::ToggleVisible => {
                 self.visible = !self.visible;
+                self.next_dock = Instant::now();
                 if !self.visible {
                     self.close();
                 }
@@ -341,6 +345,10 @@ impl App {
                 if !self.prefs.track_dev {
                     self.hub.board.clear_tools();
                 }
+            }
+            Action::ToggleSkydive => {
+                self.prefs.dock_skydive = !self.prefs.dock_skydive;
+                self.next_dock = Instant::now();
             }
             Action::ToggleChat => {
                 self.prefs.track_chat = !self.prefs.track_chat;
@@ -384,6 +392,21 @@ impl App {
         if panel != matches!(mode, Mode::Panel(_)) || (panel && mode != Mode::Panel(self.page)) {
             return Button::None;
         }
+        let (x, y) = if let Some(dock) = screen.dock {
+            if y < dock.height {
+                if x.min(screen.window.width - x) > 68. {
+                    return Button::None;
+                }
+                return if panel { Button::Close } else { Button::Expand };
+            }
+            let px = screen.panel_x(x);
+            if !panel || !(0.0..mode.size().0).contains(&px) {
+                return Button::None;
+            }
+            (px, y - dock.height)
+        } else {
+            (x, y)
+        };
         if panel
             && matches!(self.page, Page::Focus | Page::Media)
             && self.hub.visible_chats().next().is_some()
@@ -610,11 +633,11 @@ impl App {
                     }
                     self.panel = index;
                 }
-                self.press(win, b, x);
+                self.press(win, b, screen.panel_x(x));
             }
-            WM_MOUSEMOVE if self.dragging && here => self.move_slider(x),
+            WM_MOUSEMOVE if self.dragging && here => self.move_slider(screen.panel_x(x)),
             WM_LBUTTONUP if self.dragging && here => {
-                self.move_slider(x);
+                self.move_slider(screen.panel_x(x));
                 self.dragging = false;
                 unsafe {
                     let _ = ReleaseCapture();
@@ -666,6 +689,7 @@ impl App {
                 }
                 self.dirty = true;
                 self.next_poll = now;
+                self.next_dock = now;
             }
             if info != self.info {
                 self.dirty = true;
@@ -706,6 +730,26 @@ impl App {
                 self.track = track;
                 self.hub.set_music(self.track.as_deref(), now);
             }
+        }
+        if now >= self.next_dock {
+            let native = if self.prefs.dock_skydive && self.visible {
+                skydive::Controls::read()
+            } else {
+                skydive::Controls::default()
+            };
+            for screen in screens.iter_mut() {
+                let dock = native.dock(screen.desk);
+                if screen.dock != dock {
+                    screen.dock = dock;
+                    self.dirty = true;
+                }
+            }
+            self.next_dock = now
+                + ms(if screens.iter().any(|s| s.dock.is_some()) {
+                    40
+                } else {
+                    120
+                });
         }
         let before = self.focus.seconds();
         if self.focus.tick(now) {
@@ -833,19 +877,39 @@ impl App {
             } else {
                 (mode, ((t - 0.22) / 0.56).min(1.))
             };
-            let pix = ui::paint(
-                &mut screen.cache,
-                screen.desk.scale,
-                &view,
-                shown,
-                bounds,
-                opacity,
-            );
-            screen.window.render(screen.desk, &pix)?;
+            let pix = if let Some(dock) = screen.dock {
+                ui::docked(
+                    &mut screen.cache,
+                    screen.desk.scale,
+                    &view,
+                    dock,
+                    mode,
+                    bounds,
+                    opacity,
+                )
+            } else {
+                ui::paint(
+                    &mut screen.cache,
+                    screen.desk.scale,
+                    &view,
+                    shown,
+                    bounds,
+                    opacity,
+                )
+            };
+            screen.window.render(screen.desk, screen.dock, &pix)?;
             screen.window.show(true);
+            if let Some(dock) = screen.dock {
+                if !dock.place_behind(screen.window.hwnd) {
+                    // Keep native controls reachable if their window disappeared.
+                    screen.window.show(false);
+                }
+            }
         }
         Ok(if screen.moving {
             16
+        } else if screen.dock.is_some() {
+            45
         } else if wave {
             50
         } else if panel {

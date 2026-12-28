@@ -11,6 +11,7 @@ pub struct Preferences {
     pub hide_fullscreen: bool,
     pub show_volume: bool,
     pub track_chat: bool,
+    pub dock_skydive: bool,
     pub track_dev: bool,
     pub auto_update: bool,
     pub all_displays: bool,
@@ -23,6 +24,7 @@ impl Default for Preferences {
             hide_fullscreen: true,
             show_volume: true,
             track_chat: true,
+            dock_skydive: true,
             track_dev: true,
             auto_update: true,
             all_displays: true,
@@ -92,6 +94,7 @@ impl Preferences {
                 "hide_fullscreen" => prefs.hide_fullscreen = value,
                 "show_volume" => prefs.show_volume = value,
                 "track_chat" => prefs.track_chat = value,
+                "dock_skydive" => prefs.dock_skydive = value,
                 "track_dev" => prefs.track_dev = value,
                 "auto_update" => prefs.auto_update = value,
                 "all_displays" => prefs.all_displays = value,
@@ -108,6 +111,7 @@ impl Preferences {
             ("hide_fullscreen", self.hide_fullscreen, false),
             ("show_volume", self.show_volume, false),
             ("track_chat", self.track_chat, false),
+            ("dock_skydive", self.dock_skydive, false),
             ("track_dev", self.track_dev, false),
             ("auto_update", self.auto_update, false),
             ("all_displays", self.all_displays, false),
@@ -163,8 +167,20 @@ mod tests {
     }
 
     #[test]
+    fn skydive_docks_by_default_and_remembers_opt_out() {
+        let old = "track_chat=false\nall_displays=false\n";
+        let mut prefs = Preferences::parse(old);
+        assert!(prefs.dock_skydive);
+        prefs.dock_skydive = false;
+        let saved = prefs.render(old);
+        assert!(saved.contains("dock_skydive=false\n"));
+        assert_eq!(Preferences::parse(&saved), prefs);
+        assert_eq!(prefs.render(&saved), saved);
+    }
+
+    #[test]
     fn all_switch_combinations_round_trip() {
-        for bits in 0..128 {
+        for bits in 0..256 {
             let prefs = Preferences {
                 pinned: bits & 1 != 0,
                 hide_fullscreen: bits & 2 != 0,
@@ -173,9 +189,10 @@ mod tests {
                 track_dev: bits & 16 != 0,
                 auto_update: bits & 32 != 0,
                 all_displays: bits & 64 != 0,
+                dock_skydive: bits & 128 != 0,
             };
             let text = prefs.render("");
-            assert_eq!(text.lines().count(), 7);
+            assert_eq!(text.lines().count(), 8);
             assert_eq!(Preferences::parse(&text), prefs);
             assert_eq!(prefs.render(&text), text);
         }

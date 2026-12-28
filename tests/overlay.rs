@@ -179,6 +179,12 @@ fn native_window_lifecycle() {
         let primary = *views.last().unwrap();
         let px = |n| primary.px(n);
         for &view in &views {
+            // A live reply can start an animation during the initial survey.
+            // Allow the transition to finish before checking the resting size.
+            if !view.compact() {
+                wait(|| view.compact().then_some(()));
+                sleep(Duration::from_millis(260));
+            }
             let r = rect(view.hwnd);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             assert!(view.compact());

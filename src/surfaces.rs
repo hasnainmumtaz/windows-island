@@ -13,6 +13,7 @@ use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
 pub struct Surface {
     pub window: Window,
     pub desk: Desktop,
+    pub dock: Option<crate::skydive::Dock>,
     pub fullscreen: bool,
     pub chat_icon: Option<tiny_skia::Pixmap>,
     pub motion: Motion,
@@ -26,12 +27,21 @@ impl Surface {
         Self {
             window,
             desk,
+            dock: None,
             fullscreen: false,
             chat_icon: None,
             motion: Motion::new(Mode::Idle, Instant::now()),
             moving: false,
             hover: Button::None,
             cache: TextCache::default(),
+        }
+    }
+
+    pub fn panel_x(&self, x: f32) -> f32 {
+        if self.dock.is_some() && matches!(self.motion.to, Mode::Panel(_)) {
+            x - (self.window.width - self.motion.to.size().0) * 0.5
+        } else {
+            x
         }
     }
 

@@ -94,7 +94,7 @@ impl Desktop {
         Some(Self::from_area(bounds, monitor.rcWork, x))
     }
 
-    fn from_area(bounds: RECT, area: RECT, dpi: u32) -> Self {
+    pub(crate) fn from_area(bounds: RECT, area: RECT, dpi: u32) -> Self {
         let area = if area.right > area.left && area.bottom > area.top {
             area
         } else {
