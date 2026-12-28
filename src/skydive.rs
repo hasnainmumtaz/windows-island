@@ -8,7 +8,7 @@ use windows::{
         Foundation::{BOOL, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
-            Gdi::GetWindowRgnBox,
+            Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, GetWindowRgnBox, PtInRegion},
         },
         UI::WindowsAndMessaging::*,
     },
@@ -21,7 +21,14 @@ struct Part {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Align {
+    Left,
+    Right,
+    Center,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dock {
+    align: Align,
     // The last (lowest) control in Z order must still be in front of us.
     behind: HWND,
     pub center: i32,
@@ -32,36 +39,38 @@ pub struct Dock {
 }
 
 impl Dock {
+    pub fn slots(self, width: f32) -> (f32, f32) {
+        match self.align {
+            Align::Left => (width - 101., width - 37.),
+            Align::Right => (37., 101.),
+            Align::Center => (37., width - 37.),
+        }
+    }
+
+    pub fn hit(self, width: f32, x: f32, y: f32) -> bool {
+        let (clock, status) = self.slots(width);
+        (y - self.row_y).abs() < 23. && ((x - clock).abs() < 33. || (x - status).abs() < 33.)
+    }
+
     fn layout(desk: Desktop, main: Part, parts: &[Part]) -> Option<Self> {
         let scale = desk.scale;
         let px = |d: f32| (d * scale).round() as i32;
         let b = main.bounds;
-        let center = (b.left + b.right) / 2;
-        let cy = (b.top + b.bottom) / 2;
-        if !desk.contains(POINT { x: center, y: cy })
-            || (center - desk.center).abs() > px(96.)
-            || (cy - desk.top).abs() > px(140.)
-        {
+        let cx = b.left + (b.right - b.left) / 2;
+        let cy = b.top + (b.bottom - b.top) / 2;
+        let display = desk.bounds;
+        if !desk.contains(POINT { x: cx, y: cy }) || (cy - display.top).abs() > px(160.) {
             return None;
         }
-
-        // The voice orb sprouts a close button on hover. Keep its slot
-        // centered and leave room for the hover target without a sideways jump.
         let voice = b.right - b.left <= px(104.);
-        let center = if voice && (center - desk.center).abs() <= px(12.) {
-            desk.center
-        } else {
-            center
-        };
         let mut top = b.top;
         let mut bottom = b.bottom;
-        let mut half = (center - b.left).max(b.right - center);
+        let mut left = b.left;
+        let mut right = b.right;
         let mut behind = None;
         for part in parts {
             let r = part.bounds;
-            // A monitor transition can split the controls for one poll.
-            // Ignore pointer trails, remote annotations and unrelated windows.
-            if (r.left + r.right - 2 * center).abs() > px(160.)
+            if (r.left + r.right - 2 * cx).abs() > px(160.)
                 || r.top < b.top - px(36.)
                 || r.bottom > b.top + px(280.)
                 || !desk.contains(POINT {
@@ -71,7 +80,8 @@ impl Dock {
             {
                 continue;
             }
-            half = half.max(center - r.left).max(r.right - center);
+            left = left.min(r.left);
+            right = right.max(r.right);
             top = top.min(r.top);
             bottom = bottom.max(r.bottom);
             behind = Some(part.hwnd);
@@ -81,23 +91,28 @@ impl Dock {
         } else {
             (b.right - b.left + 1) / 2
         };
-        let half = (slot + px(68.)).max(half + px(9.));
-        let top = (top - px(5.)).max(desk.top);
+        let half = (slot + px(72.)).max((cx - left).max(right - cx) + px(7.));
+        if half * 2 > display.right - display.left {
+            return None;
+        }
+        // At either edge, move both readouts to the free side. Leave the
+        // native field exactly where the user put it, including its mic.
+        let (center, align) = if cx - half < display.left {
+            ((left - px(5.)).max(display.left) + half, Align::Left)
+        } else if cx + half > display.right {
+            ((right + px(5.)).min(display.right) - half, Align::Right)
+        } else {
+            (cx, Align::Center)
+        };
+        let center = center.clamp(display.left + half, display.right - half);
+        let top = (top - px(5.)).max(display.top);
         let bottom = bottom + px(5.);
-        if bottom <= top
-            || !desk.contains(POINT {
-                x: center - half,
-                y: top,
-            })
-            || !desk.contains(POINT {
-                x: center + half - 1,
-                y: bottom - 1,
-            })
-        {
+        if bottom <= top || bottom > display.bottom {
             return None;
         }
         Some(Self {
             behind: behind?,
+            align,
             center,
             top,
             width: (half * 2) as f32 / scale,
@@ -105,7 +120,6 @@ impl Dock {
             row_y: (cy - top) as f32 / scale,
         })
     }
-
     // Move only our non-activating, layered window in the topmost band.
     // Skydive retains focus, native hit-testing, accessibility and all shortcuts.
     pub fn place_behind(self, island: HWND) -> bool {
@@ -143,7 +157,39 @@ fn topmost(hwnd: HWND) -> bool {
     unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
-fn control(hwnd: HWND) -> Option<Part> {
+// A floating close affordance enlarges the input region equally above
+// and to the right. Measure the top at the horizontal middle of the field
+// to remove just that protrusion, independent of its position and DPI.
+fn body(hwnd: HWND, mut r: RECT) -> RECT {
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_invalid() {
+            return r;
+        }
+        if GetWindowRgn(hwnd, region).0 > 1 {
+            r = field_bounds(r, |x, y| PtInRegion(region, x, y).as_bool());
+        }
+        let _ = DeleteObject(region);
+    }
+    r
+}
+
+fn field_bounds(mut r: RECT, includes: impl Fn(i32, i32) -> bool) -> RECT {
+    let mid = (r.left + r.right) / 2;
+    let inner = r.left + 2 * (r.right - r.left) / 5;
+    let max = ((r.bottom - r.top) / 2).min(96);
+    if let Some(extra) =
+        (0..=max).find(|&dy| includes(mid, r.top + dy) || includes(inner, r.top + dy))
+    {
+        if extra > 0 && extra * 2 < r.right - r.left {
+            r.top += extra;
+            r.right -= extra;
+        }
+    }
+    r
+}
+
+fn control(hwnd: HWND, anchor: bool) -> Option<Part> {
     unsafe {
         let mut cloaked = 0u32;
         if !IsWindowVisible(hwnd).as_bool()
@@ -171,6 +217,9 @@ fn control(hwnd: HWND) -> Option<Part> {
         {
             return None;
         }
+        if anchor {
+            r = body(hwnd, r);
+        }
         Some(Part {
             hwnd,
             bounds: RECT {
@@ -180,6 +229,57 @@ fn control(hwnd: HWND) -> Option<Part> {
                 bottom: window.top + r.bottom,
             },
         })
+    }
+}
+
+/// While dragging, WinUI briefly expands its input region across the
+/// monitor. Keep the last real control size and the pointer's grab offset
+/// until Skydive supplies the final position.
+#[derive(Default)]
+pub struct Follow {
+    last: Option<(Part, i32)>,
+}
+impl Follow {
+    pub fn read(&mut self) -> Controls {
+        let mut controls = Controls::read();
+        let Some(main) = controls.main else {
+            return controls;
+        };
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+            return controls;
+        }
+        let b = main.bounds;
+        let mut window = RECT::default();
+        if unsafe { GetWindowRect(main.hwnd, &mut window) }.is_err() {
+            return controls;
+        }
+        if b.right - b.left < (window.right - window.left) * 9 / 10 {
+            let width = b.right - b.left;
+            let grab = cursor.x - b.left;
+            self.last = Some((
+                main,
+                if (0..width).contains(&grab) {
+                    grab
+                } else {
+                    width / 2
+                },
+            ));
+        } else if let Some((old, grab)) = self.last.filter(|(p, _)| p.hwnd == main.hwnd) {
+            let mut new = old;
+            let width = old.bounds.right - old.bounds.left;
+            let left =
+                (cursor.x - grab).clamp(window.left, (window.right - width).max(window.left));
+            new.bounds.left = left;
+            new.bounds.right = left + width;
+            controls.main = Some(new);
+            for part in &mut controls.parts {
+                if part.hwnd == main.hwnd {
+                    *part = new;
+                }
+            }
+        }
+        controls
     }
 }
 
@@ -212,7 +312,7 @@ impl Controls {
                 break;
             }
             after = hwnd;
-            let Some(main) = control(hwnd) else {
+            let Some(main) = control(hwnd, true) else {
                 continue;
             };
             let mut controls = Self {
@@ -262,7 +362,7 @@ unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
         if marker(&class) {
             controls.identified = true;
         } else if class == "WinUIDesktopWin32WindowClass" {
-            if let Some(part) = control(hwnd) {
+            if let Some(part) = control(hwnd, controls.main.is_some_and(|p| p.hwnd == hwnd)) {
                 controls.parts.push(part);
             }
         }
@@ -302,7 +402,7 @@ mod tests {
         let dock = Dock::layout(left, main, &[main]).unwrap();
         assert!((dock.center + 960).abs() <= 1);
         assert_eq!(dock.top, 18);
-        assert!((dock.width - 376.).abs() < 2.);
+        assert!((dock.width - 384.).abs() < 2.);
         assert!((dock.height - 46.).abs() < 1.);
         assert!(Dock::layout(other, main, &[main]).is_none());
     }
@@ -317,7 +417,9 @@ mod tests {
         let dock = Dock::layout(screen, orb, &[buttons, orb, label, stale]).unwrap();
         assert_eq!((dock.center, dock.top, dock.behind), (1120, 7, label.hwnd));
         assert_eq!(dock.top + (dock.height * screen.scale).round() as i32, 194);
-        let hover = part(1, 1081, -3, 1176, 92);
+        let mut hover = part(1, 1081, -3, 1176, 92);
+        hover.bounds = field_bounds(hover.bounds, |x, y| y >= 14 || x >= 1142);
+        assert_eq!(hover, orb);
         let h = Dock::layout(screen, hover, &[buttons, hover, label]).unwrap();
         assert_eq!((h.center, h.width), (dock.center, dock.width));
         assert!(h.top >= 0);
@@ -344,11 +446,51 @@ mod tests {
         assert!(!marker("OpenAI.Skydive.OverlayFake"));
         assert!(!marker("WinUIDesktopWin32WindowClass"));
         for part in [
-            part(1, 30, 18, 270, 54),
+            part(1, -800, 18, -560, 54),
             part(2, 520, 230, 760, 280),
             part(3, 0, 18, 1280, 54),
         ] {
             assert!(Dock::layout(desk, part, &[part]).is_none());
+        }
+    }
+
+    #[test]
+    fn both_ends_of_the_screen_keep_the_native_controls_free() {
+        let desk = display(-1920, 1920, 134);
+        let a = part(1, -1892, 25, -1557, 75);
+        let b = part(1, -363, 25, -28, 75);
+        for (p, align) in [(a, Align::Left), (b, Align::Right)] {
+            let d = Dock::layout(desk, p, &[p]).unwrap();
+            assert_eq!(d.align, align);
+            let x = d.center - (d.width * desk.scale / 2.).round() as i32;
+            let (clock, activity) = d.slots(d.width);
+            for slot in [clock, activity] {
+                let sx = x + (slot * desk.scale).round() as i32;
+                assert!(sx < p.bounds.left - 40 || sx > p.bounds.right + 40);
+                assert!(d.hit(d.width, slot, d.row_y));
+            }
+            assert!(x >= -1920 && x + (d.width * desk.scale).round() as i32 <= 0);
+            assert!(!d.hit(
+                d.width,
+                ((p.bounds.left + p.bounds.right) / 2 - x) as f32 / desk.scale,
+                d.row_y
+            ));
+        }
+    }
+    #[test]
+    fn close_button_does_not_reposition_the_field() {
+        let screen = display(-1920, 1920, 134);
+        for left in [-1892, -1127, -362] {
+            let resting = part(1, left, 25, left + 335, 75);
+            let mut hover = part(1, left, 8, left + 352, 75);
+            hover.bounds = field_bounds(hover.bounds, |x, y| y >= 25 || x >= left + 310);
+            let normal = Dock::layout(screen, resting, &[resting]).unwrap();
+            let adjusted = Dock::layout(screen, hover, &[hover]).unwrap();
+            assert_eq!(normal, adjusted);
+            assert_eq!(
+                normal.top + (normal.row_y * screen.scale).round() as i32,
+                50
+            );
         }
     }
 }

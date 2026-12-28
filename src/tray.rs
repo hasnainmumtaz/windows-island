@@ -20,6 +20,7 @@ pub enum Action {
     TogglePin,
     ToggleFullscreen,
     ToggleDisplays,
+    ResetPositions,
     ToggleVolume,
     ToggleChat,
     ToggleSkydive,
@@ -145,6 +146,11 @@ impl Tray {
                 Action::ToggleDisplays,
                 check(prefs.all_displays),
                 w!("Show on all &displays"),
+            ),
+            (
+                Action::ResetPositions,
+                MF_STRING,
+                w!("&Reset island positions"),
             ),
             (
                 Action::ToggleFullscreen,

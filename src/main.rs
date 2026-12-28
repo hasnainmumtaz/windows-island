@@ -132,7 +132,10 @@ fn run() -> Result<()> {
         app.update(&mut screens)?;
         if let Some(update) = updates.tick(
             app.prefs.auto_update,
-            app.open || screens.iter().any(|s| s.fullscreen || s.dock.is_some()) || app.dragging,
+            app.open
+                || screens.iter().any(|s| s.fullscreen || s.dock.is_some())
+                || app.dragging
+                || app.grab.is_some(),
             app.focus.phase,
             &app.hub.board,
         ) {
@@ -175,7 +178,33 @@ impl From<&island_core::Entry> for Displayed {
     }
 }
 
+// A click opens the panel on release. Crossing the drag threshold changes
+// only the standalone position of the display where the gesture began.
+struct Grab {
+    screen: usize,
+    hwnd: windows::Win32::Foundation::HWND,
+    down: (i32, i32),
+    origin: (i32, i32),
+    click: Button,
+    start: Instant,
+    pending: Option<(f32, f32)>,
+}
+
+impl Grab {
+    fn update(&mut self, screen: &Surface, point: (i32, i32)) {
+        let dx = point.0 - self.down.0;
+        let dy = point.1 - self.down.1;
+        if self.pending.is_some()
+            || dx.abs().max(dy.abs()) >= (4. * screen.desk.scale).round() as i32
+        {
+            self.pending = Some(screen.desk.position(self.origin.0 + dx, self.origin.1 + dy));
+        }
+    }
+}
+
 struct App {
+    grab: Option<Grab>,
+    follow: skydive::Follow,
     panel: usize,
     info: Info,
     focus: Focus,
@@ -218,6 +247,8 @@ impl App {
         host::accept(prefs.track_dev);
         Self {
             panel: 0,
+            grab: None,
+            follow: skydive::Follow::default(),
             info: Info::read(),
             focus: Focus::default(),
             sound: volume.poll(),
@@ -346,6 +377,7 @@ impl App {
                     self.hub.board.clear_tools();
                 }
             }
+            Action::ResetPositions => self.prefs.reset_positions(),
             Action::ToggleSkydive => {
                 self.prefs.dock_skydive = !self.prefs.dock_skydive;
                 self.next_dock = Instant::now();
@@ -394,7 +426,7 @@ impl App {
         }
         let (x, y) = if let Some(dock) = screen.dock {
             if y < dock.height {
-                if x.min(screen.window.width - x) > 68. {
+                if !dock.hit(screen.window.width, x, y) {
                     return Button::None;
                 }
                 return if panel { Button::Close } else { Button::Expand };
@@ -598,9 +630,61 @@ impl App {
         }
     }
 
+    fn finish_grab(&mut self, screen: &Surface) {
+        let Some(g) = self.grab.take() else {
+            return;
+        };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.dirty = true;
+        if let Some((x, y)) = g.pending {
+            self.prefs.set_position(g.screen, x, y);
+            let _ = self.prefs.save();
+        } else {
+            self.press(&screen.window, g.click, 0.);
+        }
+    }
+
+    fn poll_grab(&mut self, screens: &[Surface], now: Instant) {
+        let Some(g) = &mut self.grab else {
+            return;
+        };
+        let screen = screens
+            .get(g.screen)
+            .filter(|s| s.window.hwnd == g.hwnd && s.dock.is_none() && !s.fullscreen);
+        if !self.visible || screen.is_none() || unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) } < 0
+        {
+            self.grab = None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.dirty = true;
+            return;
+        }
+        let screen = screen.unwrap();
+        // Windows limits mouse capture by a non-activating background
+        // window. Keep tracking quick drags even outside its old rectangle.
+        if unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0 {
+            let mut p = windows::Win32::Foundation::POINT::default();
+            if unsafe { GetCursorPos(&mut p) }.is_ok() {
+                let prev = g.pending;
+                g.update(screen, (p.x, p.y));
+                self.dirty |= prev != g.pending;
+            }
+        } else if now.duration_since(g.start) > ms(120) {
+            self.finish_grab(screen);
+        }
+    }
+
     fn event(&mut self, e: Event, index: usize, screen: &Surface) -> Option<Action> {
         let win = &screen.window;
         let here = self.open && self.panel == index;
+        let grabbed = self.grab.as_ref().is_some_and(|g| g.hwnd == win.hwnd);
+        let point = (
+            win.x + e.l.0 as i16 as i32,
+            win.y + (e.l.0 >> 16) as i16 as i32,
+        );
         let x = e.l.0 as i16 as f32 / win.scale;
         let y = (e.l.0 >> 16) as i16 as f32 / win.scale;
         match e.msg {
@@ -632,8 +716,39 @@ impl App {
                         self.close();
                     }
                     self.panel = index;
+                    if !here && screen.dock.is_none() {
+                        self.grab = Some(Grab {
+                            screen: index,
+                            hwnd: win.hwnd,
+                            down: point,
+                            click: b,
+                            start: Instant::now(),
+                            pending: None,
+                            origin: (win.x + (win.width * win.scale).round() as i32 / 2, win.y),
+                        });
+                        unsafe {
+                            SetCapture(win.hwnd);
+                        }
+                        return None;
+                    }
                 }
                 self.press(win, b, screen.panel_x(x));
+            }
+            WM_MOUSEMOVE if grabbed && e.w.0 & 1 != 0 => {
+                if let Some(g) = &mut self.grab {
+                    g.update(screen, point);
+                    self.dirty |= g.pending.is_some();
+                }
+            }
+            WM_LBUTTONUP if grabbed => {
+                if let Some(g) = &mut self.grab {
+                    g.update(screen, point);
+                }
+                self.finish_grab(screen);
+            }
+            WM_CAPTURECHANGED if grabbed => {
+                self.grab = None;
+                self.dirty = true;
             }
             WM_MOUSEMOVE if self.dragging && here => self.move_slider(screen.panel_x(x)),
             WM_LBUTTONUP if self.dragging && here => {
@@ -733,7 +848,7 @@ impl App {
         }
         if now >= self.next_dock {
             let native = if self.prefs.dock_skydive && self.visible {
-                skydive::Controls::read()
+                self.follow.read()
             } else {
                 skydive::Controls::default()
             };
@@ -765,6 +880,7 @@ impl App {
     fn update(&mut self, screens: &mut Vec<Surface>) -> Result<()> {
         let now = Instant::now();
         self.poll(now, screens);
+        self.poll_grab(screens, now);
         self.dirty |= self.hub.normalize(now);
         // Expiring a spotlight can switch jobs without changing the pill size or mode.
         let lead = self.hub.board.lead(now).map(|e| &e.key);
@@ -795,7 +911,7 @@ impl App {
 
         // Poll sources once. Each display has its own layout, scale and animation.
         // The primary's timer keeps all displays updated even while it is hidden.
-        let mut interval = 380;
+        let mut interval = if self.grab.is_some() { 16 } else { 380 };
         for (index, screen) in screens.iter_mut().enumerate() {
             if !self.visible || screen.fullscreen {
                 screen.window.show(false);
@@ -897,7 +1013,18 @@ impl App {
                     opacity,
                 )
             };
-            screen.window.render(screen.desk, screen.dock, &pix)?;
+            let preferred = self
+                .grab
+                .as_ref()
+                .filter(|g| g.screen == index)
+                .and_then(|g| g.pending)
+                .or_else(|| self.prefs.position(index));
+            let origin = screen.desk.origin(
+                (pix.width() as i32, pix.height() as i32),
+                preferred,
+                screen.dock,
+            );
+            screen.window.render(screen.desk, origin, &pix)?;
             screen.window.show(true);
             if let Some(dock) = screen.dock {
                 if !dock.place_behind(screen.window.hwnd) {

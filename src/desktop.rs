@@ -25,7 +25,8 @@ pub struct Desktop {
     pub top: i32,
     pub scale: f32,
     // Full monitor in signed virtual-screen coordinates, including reserved strips.
-    bounds: RECT,
+    pub bounds: RECT,
+    work: RECT,
 }
 
 impl Desktop {
@@ -107,7 +108,63 @@ impl Desktop {
             top: area.top,
             scale: (dpi as f32 / 96.0).clamp(1.0, max_scale),
             bounds,
+            work: area,
         }
+    }
+
+    /// Store a proportional center and top, not absolute virtual-screen pixels.
+    pub fn position(&self, center: i32, top: i32) -> (f32, f32) {
+        let area = self.work;
+        let snap = (10. * self.scale).round() as i32;
+        let x = if (center - self.center).abs() <= snap {
+            self.center
+        } else {
+            center
+        };
+        let y = if top <= area.top + snap {
+            area.top + (9. * self.scale).round() as i32
+        } else {
+            top
+        };
+        (
+            ((x - area.left) as f32 / (area.right - area.left) as f32).clamp(0., 1.),
+            ((y - area.top) as f32 / (area.bottom - area.top) as f32).clamp(0., 1.),
+        )
+    }
+
+    pub fn origin(
+        &self,
+        size: (i32, i32),
+        preferred: Option<(f32, f32)>,
+        dock: Option<crate::skydive::Dock>,
+    ) -> (i32, i32) {
+        let (w, h) = size;
+        let area = self.work;
+        if let Some(d) = dock {
+            let x = (d.center - w / 2).clamp(
+                self.bounds.left,
+                (self.bounds.right - w).max(self.bounds.left),
+            );
+            return (x, d.top);
+        }
+        let (center, top) = preferred.map_or(
+            (self.center, area.top + (9. * self.scale).round() as i32),
+            |(x, y)| {
+                (
+                    area.left + (x * (area.right - area.left) as f32).round() as i32,
+                    area.top + (y * (area.bottom - area.top) as f32).round() as i32,
+                )
+            },
+        );
+        let inset = (5. * self.scale).round() as i32;
+        let limit = |value: i32, lo: i32, hi: i32| {
+            let n = inset.min(((hi - lo) / 2).max(0));
+            value.clamp(lo + n, (hi - n).max(lo + n))
+        };
+        (
+            limit(center - w / 2, area.left, area.right - w),
+            limit(top, area.top, area.bottom - h),
+        )
     }
 
     pub fn contains(&self, point: POINT) -> bool {
@@ -210,6 +267,33 @@ fn battery_status(status: &SYSTEM_POWER_STATUS) -> Option<(u8, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_position_scales_and_keeps_the_panel_accessible() {
+        let a = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1020,
+        };
+        let d = Desktop::from_area(a, a, 144);
+        let pos = d.position(-1560, 510);
+        assert_eq!(d.origin((260, 60), Some(pos), None), (-1690, 510));
+        let p = d.origin((558, 441), Some(d.position(-10, 990)), None);
+        assert!(p.0 + 558 <= 0 && p.1 + 441 <= 1020);
+        assert_eq!(
+            d.origin((260, 60), Some(d.position(-953, 5)), None),
+            d.origin((260, 60), None, None)
+        );
+        let a = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let bigger = Desktop::from_area(a, a, 96);
+        assert_eq!(bigger.origin((200, 40), Some(pos), None), (380, 720));
+    }
 
     #[test]
     fn work_area_respects_offsets_and_caps_scale() {

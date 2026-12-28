@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "windows-island"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "A native activity island and Rust integration host for Windows"
 publish = false

@@ -1,9 +1,14 @@
-//! Portable tray settings. Only the switches belong in this file.
+//! Portable tray settings and standalone island positions.
 use std::{
     env, fs,
     io::{self, Write},
     path::PathBuf,
 };
+
+// Fixed-point fractions keep positions comparable and preserve subpixel
+// precision at 8K even when the work area changes between sessions.
+const DISPLAYS: usize = 16;
+const UNITS: f32 = 60_000.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Preferences {
@@ -15,6 +20,7 @@ pub struct Preferences {
     pub track_dev: bool,
     pub auto_update: bool,
     pub all_displays: bool,
+    positions: [Option<(u16, u16)>; DISPLAYS],
 }
 
 impl Default for Preferences {
@@ -28,11 +34,31 @@ impl Default for Preferences {
             track_dev: true,
             auto_update: true,
             all_displays: true,
+            positions: [None; DISPLAYS],
         }
     }
 }
 
 impl Preferences {
+    pub fn position(&self, display: usize) -> Option<(f32, f32)> {
+        let (x, y) = (*self.positions.get(display)?)?;
+        Some((x as f32 / UNITS, y as f32 / UNITS))
+    }
+
+    pub fn set_position(&mut self, display: usize, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        if let Some(slot) = self.positions.get_mut(display) {
+            let unit = |v: f32| (v.clamp(0., 1.) * UNITS).round() as u16;
+            *slot = Some((unit(x), unit(y)));
+        }
+    }
+
+    pub fn reset_positions(&mut self) {
+        self.positions.fill(None);
+    }
+
     fn path() -> io::Result<PathBuf> {
         Ok(env::current_exe()?.with_file_name("island-settings.ini"))
     }
@@ -84,12 +110,27 @@ impl Preferences {
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
+            let key = key.trim().to_ascii_lowercase();
+            if let Some(index) = key
+                .strip_prefix("position_")
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|i| *i < DISPLAYS && key == format!("position_{i}"))
+            {
+                if let Some((x, y)) = value.split_once(',') {
+                    if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                        if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+                            prefs.set_position(index, x, y);
+                        }
+                    }
+                }
+                continue;
+            }
             let value = match value.as_str() {
                 "true" | "1" | "on" | "yes" => true,
                 "false" | "0" | "off" | "no" => false,
                 _ => continue,
             };
-            match key.trim().to_ascii_lowercase().as_str() {
+            match key.as_str() {
                 "pinned" => prefs.pinned = value,
                 "hide_fullscreen" => prefs.hide_fullscreen = value,
                 "show_volume" => prefs.show_volume = value,
@@ -106,16 +147,24 @@ impl Preferences {
 
     // Keep comments and unknown settings, including sections from newer versions.
     fn render(&self, old: &str) -> String {
-        let mut switches = [
-            ("pinned", self.pinned, false),
-            ("hide_fullscreen", self.hide_fullscreen, false),
-            ("show_volume", self.show_volume, false),
-            ("track_chat", self.track_chat, false),
-            ("dock_skydive", self.dock_skydive, false),
-            ("track_dev", self.track_dev, false),
-            ("auto_update", self.auto_update, false),
-            ("all_displays", self.all_displays, false),
+        let switches = [
+            ("pinned", self.pinned),
+            ("hide_fullscreen", self.hide_fullscreen),
+            ("show_volume", self.show_volume),
+            ("track_chat", self.track_chat),
+            ("dock_skydive", self.dock_skydive),
+            ("track_dev", self.track_dev),
+            ("auto_update", self.auto_update),
+            ("all_displays", self.all_displays),
         ];
+        let mut settings: Vec<_> = switches
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), Some(value.to_string()), false))
+            .collect();
+        settings.extend((0..DISPLAYS).map(|i| {
+            let value = self.position(i).map(|(x, y)| format!("{x},{y}"));
+            (format!("position_{i}"), value, false)
+        }));
         let mut out = String::new();
         let mut lines = old.trim_start_matches('\u{feff}').lines().peekable();
         while lines
@@ -124,16 +173,21 @@ impl Preferences {
         {
             let line = lines.next().unwrap();
             if let Some((key, raw)) = line.split_once('=') {
-                if let Some((_, value, seen)) = switches
+                if let Some((_, value, seen)) = settings
                     .iter_mut()
                     .find(|(k, _, _)| key.trim().eq_ignore_ascii_case(k))
                 {
                     *seen = true;
-                    out.push_str(&format!("{key}={value}"));
-                    if let Some(i) = raw.find([';', '#']) {
-                        out.push(' ');
-                        out.push_str(&raw[i..]);
+                    let comment = raw.find([';', '#']).map(|i| &raw[i..]);
+                    if let Some(value) = value {
+                        out.push_str(&format!("{key}={value}"));
+                        if comment.is_some() {
+                            out.push(' ');
+                        }
+                    } else if comment.is_none() {
+                        continue;
                     }
+                    out.push_str(comment.unwrap_or_default());
                     out.push('\n');
                     continue;
                 }
@@ -141,8 +195,8 @@ impl Preferences {
             out.push_str(line);
             out.push('\n');
         }
-        for (key, value, seen) in switches {
-            if !seen {
+        for (key, value, seen) in settings {
+            if let (Some(value), false) = (value, seen) {
                 out.push_str(&format!("{key}={value}\n"));
             }
         }
@@ -190,12 +244,57 @@ mod tests {
                 auto_update: bits & 32 != 0,
                 all_displays: bits & 64 != 0,
                 dock_skydive: bits & 128 != 0,
+                ..Preferences::default()
             };
             let text = prefs.render("");
             assert_eq!(text.lines().count(), 8);
             assert_eq!(Preferences::parse(&text), prefs);
             assert_eq!(prefs.render(&text), text);
         }
+    }
+
+    #[test]
+    fn positions_survive_restart_and_reset_without_touching_other_settings() {
+        let old =
+            "pinned=true\nposition_0=0.25,0.5 ; main\nposition_98=other\n[v2]\nposition_1=0,1\n";
+        let mut prefs = Preferences::parse(old);
+        assert_eq!(prefs.position(0), Some((0.25, 0.5)));
+        assert_eq!(prefs.position(1), None);
+        prefs.set_position(0, 0.75, 0.25);
+        prefs.set_position(1, -1., 2.);
+        prefs.set_position(15, 0.123456, 0.654321);
+        let text = prefs.render(old);
+        assert!(text.contains("position_0=0.75,0.25 ; main"));
+        assert!(text.ends_with("[v2]\nposition_1=0,1\n"));
+        assert_eq!(prefs.position(1), Some((0., 1.)));
+        assert!(prefs.position(15).is_some());
+        assert_eq!(Preferences::parse(&text), prefs);
+        assert_eq!(prefs.render(&text), text);
+
+        prefs.reset_positions();
+        let reset = prefs.render(&text);
+        assert!(!reset.contains("position_0="));
+        assert!(reset.contains("; main\nposition_98=other"));
+        assert!(reset.ends_with("[v2]\nposition_1=0,1\n"));
+        assert_eq!(
+            Preferences::parse(&reset),
+            Preferences {
+                pinned: true,
+                ..Preferences::default()
+            }
+        );
+        assert_eq!(prefs.render(&reset), reset);
+    }
+
+    #[test]
+    fn malformed_positions_and_unknown_displays_are_ignored() {
+        let mut prefs = Preferences::parse(
+            "position_0=NaN,0\nposition_1=,0\nposition_2=0.5,2\nposition_3=0,1,2\n",
+        );
+        prefs.set_position(0, f32::INFINITY, 0.);
+        prefs.set_position(usize::MAX, 1., 1.);
+        assert_eq!(prefs.position(usize::MAX), None);
+        assert_eq!(prefs, Preferences::default());
     }
 
     #[test]

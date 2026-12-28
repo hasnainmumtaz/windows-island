@@ -18,7 +18,7 @@ The portable app adds no startup entry or service. It saves display and tracking
 
 ## Using multiple displays
 
-Windows Island appears at the top center of each connected display by default. Both screens show the same live activities, focus timer and media session, with a single tray icon. Each island uses its own display's scaling and work area.
+Windows Island starts at the top center of each connected display. Drag a compact island to move it within its screen. Each display remembers its own position after a restart. Right-click and choose **Reset island positions** to restore the defaults. Both screens show the same live activities, focus timer and media session, with a single tray icon. Each island uses its own display's scaling and work area.
 
 - Click an island to open the panel there. The other screens keep their compact views. Click another island to move the controls.
 - **Ctrl+Alt+Space** opens the panel on the display under your pointer. Use it again to collapse the panel.
@@ -27,10 +27,10 @@ Windows Island appears at the top center of each connected display by default. B
 
 ## Skydive
 
-Open Skydive as usual. With **Dock Skydive** enabled, Windows Island wraps around the native text field or the moving voice logo, label and action buttons. When the controls change screens, the dock follows them. The other monitor keeps its normal compact view. Click the clock or the activity icon to expand the panel below the controls.
+Open Skydive as usual. With **Dock Skydive** enabled, Windows Island wraps around the native text field or the moving voice logo, label and action buttons. Drag the Skydive bar to move the combined island. The clock and activity indicator switch sides near the screen edges. The dock follows Skydive between monitors while keeping your standalone positions saved. The other monitor keeps its normal compact view. Click the clock or the activity icon to expand the panel below the controls.
 
 - To use the separate overlays again, right-click the island or its tray icon and clear **Dock Skydive**. The setting is saved as `dock_skydive`.
-- Hiding or quitting Windows Island leaves Skydive running independently. Minimize Skydive to restore the usual island. Use Skydive's own controls to mute it or stop a task.
+- Hiding or quitting Windows Island leaves Skydive running independently. Minimize Skydive to restore your saved island position. Use Skydive's own controls to mute it or stop a task.
 - This is visual docking. Windows Island checks window identities, visibility and region bounds. It does not read the text field, capture the screen, start the microphone, or send input to Skydive. [Skydive's screen and microphone behavior](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still applies.
 - Docking relies on the current Windows layout. If a future version changes the window identities or stops exposing its control regions, the island may stay separate.
 

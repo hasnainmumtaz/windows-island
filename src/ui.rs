@@ -586,8 +586,17 @@ pub fn docked(
         0x080809,
     );
     let y = dock.row_y;
-    c.label(&v.info.time, 7., y - 0.5, 62., 12., Bold, WHITE, true);
-    let x = w - 37.;
+    let (clock, x) = dock.slots(w);
+    c.label(
+        &v.info.time,
+        clock - 31.,
+        y - 0.5,
+        62.,
+        12.,
+        Bold,
+        WHITE,
+        true,
+    );
     if let Mode::Sound = mode {
         if let Some(s) = v.sound {
             c.speaker(x - 14., y, s.muted, s.percent, LIGHT);
