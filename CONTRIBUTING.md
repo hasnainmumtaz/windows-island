@@ -21,11 +21,11 @@ The second binary is `target\release\island-dev.exe`. Running a second overlay e
 1. Pull the latest main branch with `git switch main` and `git pull --ff-only`. Create a short branch with `git switch -c feature/my-change`.
 2. Add behavior tests in the relevant crate. Keep integrations independent of rendering. Update [the SDK guide](docs/DEVELOPERS.md) if the contract changes.
 3. Run the checks above. Regenerate the screenshots when the appearance changes. Stage only the intended files and review `git diff --cached`.
-4. Commit, push the branch with `git push -u origin HEAD`, then open a pull request. Check the Windows build before merging.
+4. Commit, push the branch with `git push -u origin HEAD`, then open a pull request into `main`. Include the user-visible change, test evidence and rollback steps. Wait for the Windows checks on the latest head. Use a merge commit or squash for a clear revert point. Keep direct changes off `main` and `stable`.
 
 ### Optional desktop checks
 
-Close the island and use an unlocked Windows desktop without a full-screen app for the overlay test. Keep **Show on all displays** enabled in the test installation. The test checks one island per screen, including positions relative to each work area, independent panel expansion and shared SDK results. The extra CLI check opens a temporary loopback listener and runs a child process with a known failure code.
+Close the island and use an unlocked Windows desktop without a full-screen app for the overlay test. The test runs a disposable copy with isolated settings. It checks one island per screen, independent panel expansion, shared SDK results and position persistence after dragging and restarting. The extra CLI check opens a temporary loopback listener and runs a child process with a known failure code.
 
 ```powershell
 $env:ISLAND_TEST_EXE = (Resolve-Path .\target\release\windows-island.exe).Path
@@ -45,8 +45,10 @@ The [screenshot test](src/screenshots.rs) uses fixed sample data and the same Ru
 
 ```powershell
 cargo test --locked --bin windows-island screenshots::render_docs -- --ignored --exact
-Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png -Destination .\docs\images -Force
+Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png, .\target\screenshots\displays.png -Destination .\docs\images -Force
 ```
+
+For the Skydive gallery, capture only the combined bar with an empty composer at the center and edge. Use the same display scale for both. Inspect the crops for private content before staging them locally as `target/screenshots/input-center.png` and `target/screenshots/input-edge.png`. Run `cargo test --locked --bin windows-island screenshots::skydive_gallery -- --ignored --exact`, inspect `target/screenshots/skydive.png` and copy only the finished gallery into `docs/images`. The README mark is the 256-pixel PNG from `island.ico`.
 
 ## Package and release
 
@@ -59,11 +61,16 @@ pwsh -File .\scripts\package.ps1
 Get-ChildItem .\target\dist -File
 ```
 
-To ship a new version, update the root version in `Cargo.toml` and all version resources in `island.rc`. Refresh and review `Cargo.lock` with `cargo check --workspace`. Run the tests, build and package again. Merge the changes and wait for a passing Windows workflow on main. Tag the verified commit using its version.
+To ship a new version, update the root version in `Cargo.toml` and all version resources in `island.rc`. Refresh and review `Cargo.lock` with `cargo check --workspace`. Run the tests, build and package again. Use a release pull request into `stable` from the tested candidate. Keep `stable` at the previous published source until the candidate passes Windows CI. Link the full comparison with the previous tag, record the tests and merge with a **merge commit**. Its first parent is the rollback point. Keep the branch for future releases.
+
+Bring the reviewed release into `main` by pull request. Confirm the resulting tree matches the release tree, wait for a passing Windows workflow on the exact commit and tag that commit. If the trees differ, resolve the difference through a PR before tagging. Never move a published tag.
 
 ```powershell
 git switch main
 git pull --ff-only
+git fetch origin stable
+git diff --exit-code origin/stable HEAD
+if ($LASTEXITCODE) { throw 'Release and main differ' }
 $version = (Get-Content -Raw .\Cargo.toml | Select-String '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
 git tag -a "v$version" -m "Windows Island $version"
 git push origin "v$version"
@@ -81,4 +88,11 @@ cargo test --locked --bin windows-island update::install::tests::private_package
 
 Keep the release contract compatible with existing clients. Upload exactly one `Windows-Island-vX.Y.Z-windows-x64.zip` under 16 MiB. It must contain only `Windows Island.exe` and `island-dev.exe` at the root. Preserve the `--after-update` readiness signal, the CLI filename and the per-user installation location. The updater uses the authenticated [GitHub release asset digest](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). It rejects missing digests and ignores draft, prerelease, duplicate-version and downgrade offers. The separate SHA256 file remains useful for manual downloads.
 
-If a release fails after publication, publish a fixed higher version. For an immediate local rollback, exit the overlay, restore both files from `.island-previous` and set `auto_update=false` in `island-settings.ini` before relaunching. Do not place the backup or any personal settings in a release.
+## Roll back a release
+
+For one machine, see [manual recovery](docs/UPDATES.md#roll-back-one-installation). The updater rejects downgrades, so a Git revert alone cannot repair installations.
+
+1. Identify the release PR merged into `stable` and its first parent. Check the comparison against the previous stable tag. The later synchronization PR into `main` may contain only documentation.
+2. Create a clean recovery branch from the affected release. For a release merge commit, use `git revert --no-commit -m 1 <release-merge-sha>`. Review the resulting diff against the previous tag. Preserve any newer unrelated work. Use a targeted fix instead if reverting the entire release would discard needed changes.
+3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.6.1 could ship as v0.6.2 if that version is available.
+4. Run the same release PR, synchronization and verification steps. Publish the new tag only after checks pass. Verify the ZIP through the private package test and confirm a client on the affected version can see the higher release.
