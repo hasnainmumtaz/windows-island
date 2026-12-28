@@ -14,7 +14,21 @@ A native Windows 11 overlay for AI replies, builds, tests and local servers. Che
 2. Run **Windows Island.exe**. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the island or the sunset icon in the notification area for settings and exit.
 3. For a first test, start a focus timer or run one of the commands below. The Rust toolchain is only needed for building from source, the Cargo examples or your own Rust integration.
 
-The portable app adds no startup entry or service. It saves display and tracking preferences to `island-settings.ini` alongside the executable. To update, exit from the tray and replace both executables in the same folder. The release ZIP leaves your settings alone. Binaries are unsigned.
+The portable app adds no startup entry or service. It saves display and tracking preferences to `island-settings.ini` alongside the executable. Settings survive updates. The binaries are unsigned.
+
+## Automatic updates
+
+**From v0.4.0**, the portable app checks this private repository shortly after launch and every 15 minutes while running. Older installations need a one-time manual upgrade. Exit the island from the tray and replace both executables with those from the latest ZIP.
+
+1. Install [GitHub CLI](https://cli.github.com/) in its default Program Files location. Sign in once using `gh auth login --hostname github.com` with an account that can read this private repository. If you already have access, keep your existing sign-in.
+2. Keep the filename **Windows Island.exe** and run it from a writable folder. The updater uses the CLI's existing authentication. Windows Island does not save a GitHub token.
+3. Right-click the island or tray icon to see the installed version and check status. **Check for updates** looks now and applies any eligible update. **Update automatically** controls scheduled checks. Turning it off cancels any pending automatic install. Manual checks still work.
+
+The app installs only a higher stable `vX.Y.Z` from the configured private repository. It compares the ZIP with the SHA-256 digest from GitHub's asset metadata, checks the exact pair of x64 executables and matches the app's Windows version to the tag. This trusts whoever can publish releases to this repository. The checksum is not a publisher signature.
+
+The restart waits for the panel to close, full-screen suppression to end and active replies, timers and jobs to settle. Server watchers and media can continue. After ten quiet seconds it replaces both executables and restarts. Current settings stay in place. Activity history is in memory and resets on restart. The previous pair stays in `.island-previous`. A failed startup triggers rollback and turns automatic updates off.
+
+If a check fails, the current app keeps running. Check `gh auth status`, access to the private repository and write permissions in the install folder. Development binaries under `target` use the name `windows-island.exe` and skip updates.
 
 ## Track your work
 

@@ -1,6 +1,6 @@
 use std::mem::size_of;
 use windows::{
-    core::{w, PCWSTR},
+    core::{w, HSTRING, PCWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, POINT, WPARAM},
         UI::{Shell::*, WindowsAndMessaging::*},
@@ -22,6 +22,8 @@ pub enum Action {
     ToggleVolume,
     ToggleChat,
     ToggleDev,
+    ToggleUpdates,
+    CheckUpdates,
     Exit,
 }
 
@@ -81,11 +83,32 @@ impl Tray {
         }
     }
 
+    pub fn notify(&self, text: &str) {
+        let mut note = self.data;
+        note.uFlags = NIF_INFO;
+        note.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        for (out, ch) in note
+            .szInfoTitle
+            .iter_mut()
+            .take(63)
+            .zip("Windows Island".encode_utf16())
+        {
+            *out = ch;
+        }
+        for (out, ch) in note.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+            *out = ch;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &note);
+        }
+    }
+
     pub fn menu(
         &self,
         visible: bool,
         prefs: &crate::prefs::Preferences,
         hotkey: bool,
+        updates: &crate::update::Updates,
     ) -> Option<Action> {
         let check = |on| if on { MF_CHECKED } else { MF_UNCHECKED };
         let visibility = if visible {
@@ -93,6 +116,11 @@ impl Tray {
         } else {
             w!("Show &island")
         };
+        let update_label = HSTRING::from(format!(
+            "v{}  ·  {}",
+            env!("CARGO_PKG_VERSION"),
+            updates.status()
+        ));
         let items = [
             (
                 Action::TogglePanel,
@@ -130,6 +158,30 @@ impl Tray {
                 Action::ToggleDev,
                 check(prefs.track_dev),
                 w!("Accept &developer activities"),
+            ),
+            (Action::Menu, MF_SEPARATOR, PCWSTR::null()),
+            (
+                Action::Menu,
+                MF_STRING | MF_GRAYED,
+                PCWSTR(update_label.as_ptr()),
+            ),
+            (
+                Action::CheckUpdates,
+                if updates.can_check() {
+                    MF_STRING
+                } else {
+                    MF_GRAYED
+                },
+                w!("Check for &updates"),
+            ),
+            (
+                Action::ToggleUpdates,
+                if updates.supported() {
+                    check(prefs.auto_update)
+                } else {
+                    MF_GRAYED
+                },
+                w!("Update auto&matically"),
             ),
             (Action::Menu, MF_SEPARATOR, PCWSTR::null()),
             (Action::Exit, MF_STRING, w!("E&xit Windows Island")),

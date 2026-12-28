@@ -50,7 +50,7 @@ Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\d
 
 ## Package and release
 
-The [Windows workflow](.github/workflows/windows.yml) checks formatting, runs automated tests, compiles the release workspace and uploads a **windows-x64** artifact on pushes, pull requests and manual runs. Desktop tests stay local. A pushed version tag also creates a GitHub Release in this private repository. Builds do not modify a running installation.
+The [Windows workflow](.github/workflows/windows.yml) checks formatting, runs automated tests, compiles the release workspace and uploads a **windows-x64** artifact on pushes, pull requests and manual runs. Desktop tests stay local. A pushed version tag also creates a GitHub Release in this private repository. Pushing code alone does not update installations. A stable release can replace the executables on signed-in machines. Review the exact tagged commit and verify that both files are ready to ship.
 
 After a release build, create a portable ZIP and checksum locally with PowerShell 7.
 
@@ -70,3 +70,15 @@ git push origin "v$version"
 ```
 
 Check the release ZIP and its SHA256 file in [Releases](https://github.com/hasnainmumtaz/windows-island/releases). The ZIP contains only **Windows Island.exe** and **island-dev.exe**. A checksum detects a corrupted download. These executables are unsigned.
+
+## Test the updater
+
+The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. With GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.
+
+```powershell
+cargo test --locked --bin windows-island update::install::tests::private_package -- --ignored --exact --nocapture
+```
+
+Keep the release contract compatible with existing clients. Upload exactly one `Windows-Island-vX.Y.Z-windows-x64.zip` under 16 MiB. It must contain only `Windows Island.exe` and `island-dev.exe` at the root. Preserve the `--after-update` readiness signal, the CLI filename and the per-user installation location. The updater uses the authenticated [GitHub release asset digest](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). It rejects missing digests and ignores draft, prerelease, duplicate-version and downgrade offers. The separate SHA256 file remains useful for manual downloads.
+
+If a release fails after publication, publish a fixed higher version. For an immediate local rollback, exit the overlay, restore both files from `.island-previous` and set `auto_update=false` in `island-settings.ini` before relaunching. Do not place the backup or any personal settings in a release.

@@ -19,6 +19,7 @@ mod presence;
 mod screenshots;
 mod tray;
 mod ui;
+mod update;
 mod volume;
 
 use crate::{
@@ -42,6 +43,9 @@ use windows::{
 
 fn main() {
     if let Err(err) = run() {
+        if std::env::args_os().any(|a| a == "--after-update") {
+            return;
+        }
         unsafe {
             MessageBoxW(
                 None,
@@ -59,7 +63,20 @@ fn run() -> Result<()> {
     };
     let mut tray = Tray::new(window.hwnd, window.icon);
     let mut app = App::new();
+    let flags: Vec<_> = std::env::args_os().skip(1).collect();
+    let rolled_back = flags.iter().any(|a| a == "--update-rolled-back");
+    if rolled_back {
+        app.prefs.auto_update = false;
+        let _ = app.prefs.save();
+    }
+    let mut updates = update::Updates::new(rolled_back);
+    app.visible = !flags.iter().any(|a| a == "--start-hidden");
     app.update(&mut window)?;
+    if flags.iter().any(|a| a == "--after-update") {
+        use std::io::Write;
+        let mut pipe = std::io::stdout().lock();
+        let _ = pipe.write_all(b"READY").and_then(|_| pipe.flush());
+    }
     let mut events = Vec::new();
     while host::events(&mut events)? {
         if events.is_empty() {
@@ -71,7 +88,7 @@ fn run() -> Result<()> {
                 .or_else(|| tray.handle(event.msg, event.l))
             {
                 let action = if action == Action::Menu {
-                    tray.menu(app.visible, &app.prefs, window.hotkey)
+                    tray.menu(app.visible, &app.prefs, window.hotkey, &updates)
                 } else {
                     Some(action)
                 };
@@ -79,11 +96,41 @@ fn run() -> Result<()> {
                     if a == Action::Exit {
                         return Ok(());
                     }
-                    app.action(a);
+                    match a {
+                        Action::CheckUpdates => updates.start(true),
+                        Action::ToggleUpdates => {
+                            app.prefs.auto_update = !app.prefs.auto_update;
+                            if app.prefs.save().is_err() {
+                                tray.notify("Cannot save update preferences in this folder.");
+                            }
+                            updates.toggle(app.prefs.auto_update);
+                        }
+                        _ => app.action(a),
+                    }
                 }
             }
         }
         app.update(&mut window)?;
+        if let Some(update) = updates.tick(
+            app.prefs.auto_update,
+            app.open || app.fullscreen || app.dragging,
+            app.focus.phase,
+            &app.hub.board,
+        ) {
+            let hidden = !app.visible;
+            drop(tray);
+            drop(window);
+            drop(app);
+            if update.restart(hidden).is_err() {
+                unsafe {
+                    MessageBoxW(None,w!("Unable to restart Windows Island. Check .island-previous in the installation folder."),w!("Windows Island"),MB_ICONERROR|MB_OK);
+                }
+            }
+            return Ok(());
+        }
+        if let Some(notice) = updates.notice.take() {
+            tray.notify(&notice);
+        }
     }
     Ok(())
 }

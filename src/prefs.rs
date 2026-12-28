@@ -1,4 +1,4 @@
-//! Portable tray settings. Only the five switches belong in this file.
+//! Portable tray settings. Only the switches belong in this file.
 use std::{
     env, fs,
     io::{self, Write},
@@ -12,6 +12,7 @@ pub struct Preferences {
     pub show_volume: bool,
     pub track_chat: bool,
     pub track_dev: bool,
+    pub auto_update: bool,
 }
 
 impl Default for Preferences {
@@ -22,6 +23,7 @@ impl Default for Preferences {
             show_volume: true,
             track_chat: true,
             track_dev: true,
+            auto_update: true,
         }
     }
 }
@@ -89,6 +91,7 @@ impl Preferences {
                 "show_volume" => prefs.show_volume = value,
                 "track_chat" => prefs.track_chat = value,
                 "track_dev" => prefs.track_dev = value,
+                "auto_update" => prefs.auto_update = value,
                 _ => {}
             }
         }
@@ -103,6 +106,7 @@ impl Preferences {
             ("show_volume", self.show_volume, false),
             ("track_chat", self.track_chat, false),
             ("track_dev", self.track_dev, false),
+            ("auto_update", self.auto_update, false),
         ];
         let mut out = String::new();
         let mut lines = old.trim_start_matches('\u{feff}').lines().peekable();
@@ -148,16 +152,17 @@ mod tests {
 
     #[test]
     fn all_switch_combinations_round_trip() {
-        for bits in 0..32 {
+        for bits in 0..64 {
             let prefs = Preferences {
                 pinned: bits & 1 != 0,
                 hide_fullscreen: bits & 2 != 0,
                 show_volume: bits & 4 != 0,
                 track_chat: bits & 8 != 0,
                 track_dev: bits & 16 != 0,
+                auto_update: bits & 32 != 0,
             };
             let text = prefs.render("");
-            assert_eq!(text.lines().count(), 5);
+            assert_eq!(text.lines().count(), 6);
             assert_eq!(Preferences::parse(&text), prefs);
             assert_eq!(prefs.render(&text), text);
         }
