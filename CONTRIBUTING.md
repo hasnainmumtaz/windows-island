@@ -94,6 +94,23 @@ The script checks both branches, the tag, CI and the draft. It signs the exact A
 
 Immutable releases lock published assets. Correct a mistake with a higher version. No automatic update client through v0.6.1 can enforce this new key on its first upgrade. For that transition verify the artifact independently.
 
+## Required checks
+
+The Windows workflow runs on pull requests, both release branches (`main` and `stable`), version tags and manual dispatch. A weekly RustSec check also runs on the default branch. The tag job can only draft a release after the dependency audit and Windows build pass.
+
+The Windows runner checks formatting, workspace tests, the release policy, synthetic ChatGPT windows, release packaging and an isolated overlay lifecycle. It stages the ZIP through the same archive reader and version checks as the installed updater. The overlay test needs a desktop without another running island. Leave that test to an isolated runner if you use the island on your development machine.
+
+Run these additional checks locally after packaging, from the repository root.
+
+```powershell
+cargo audit
+./tests/release-gate.ps1
+cargo test --locked --bin windows-island chat::native_test:: -- --ignored --test-threads=1
+cargo test --locked --offline --bin windows-island update::archive::tests::local_package -- --ignored --exact --nocapture
+```
+
+For release acceptance, check two physical monitors with different scale factors, change the primary display, reconnect a monitor and verify remembered positions. Check a muted Skydive dock through a drag and release. Use live voice or ChatGPT only with the operator’s consent. Screenshot generators are maintenance tools and require their own reviewed inputs.
+
 ## Test the updater
 
 The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. After the first signed release, with GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.

@@ -17,6 +17,7 @@ use windows::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Part {
     hwnd: HWND,
+    pid: u32,
     bounds: RECT,
 }
 
@@ -31,6 +32,7 @@ pub struct Dock {
     align: Align,
     // The last (lowest) control in Z order must still be in front of us.
     behind: HWND,
+    pid: u32,
     pub center: i32,
     pub top: i32,
     pub width: f32,
@@ -112,6 +114,7 @@ impl Dock {
         }
         Some(Self {
             behind: behind?,
+            pid: main.pid,
             align,
             center,
             top,
@@ -124,7 +127,12 @@ impl Dock {
     // Skydive retains focus, native hit-testing, accessibility and all shortcuts.
     pub fn place_behind(self, island: HWND) -> bool {
         unsafe {
-            if !topmost(self.behind) {
+            let mut pid = 0;
+            if GetWindowThreadProcessId(self.behind, Some(&mut pid)) == 0
+                || pid != self.pid
+                || !IsWindowVisible(self.behind).as_bool()
+                || !topmost(self.behind)
+            {
                 return false;
             }
             // UIAccess windows already sit above ordinary topmost windows.
@@ -189,7 +197,7 @@ fn field_bounds(mut r: RECT, includes: impl Fn(i32, i32) -> bool) -> RECT {
     r
 }
 
-fn control(hwnd: HWND, anchor: bool) -> Option<Part> {
+fn control(hwnd: HWND, pid: u32, anchor: bool) -> Option<Part> {
     unsafe {
         let mut cloaked = 0u32;
         if !IsWindowVisible(hwnd).as_bool()
@@ -222,6 +230,7 @@ fn control(hwnd: HWND, anchor: bool) -> Option<Part> {
         }
         Some(Part {
             hwnd,
+            pid,
             bounds: RECT {
                 left: window.left + r.left,
                 top: window.top + r.top,
@@ -237,48 +246,77 @@ fn control(hwnd: HWND, anchor: bool) -> Option<Part> {
 /// until Skydive supplies the final position.
 #[derive(Default)]
 pub struct Follow {
-    last: Option<(Part, i32)>,
+    last: Option<Anchor>,
+}
+struct Anchor {
+    part: Part,
+    window_top: i32,
+    grab: i32,
 }
 impl Follow {
     pub fn read(&mut self) -> Controls {
-        let mut controls = Controls::read();
-        let Some(main) = controls.main else {
-            return controls;
+        let controls = Controls::read();
+        let geometry = controls.main.and_then(|main| {
+            let mut cursor = POINT::default();
+            let mut window = RECT::default();
+            unsafe {
+                GetCursorPos(&mut cursor).ok()?;
+                GetWindowRect(main.hwnd, &mut window).ok()?;
+            }
+            Some((cursor.x, window))
+        });
+        self.follow(controls, geometry)
+    }
+
+    fn follow(&mut self, mut controls: Controls, geometry: Option<(i32, RECT)>) -> Controls {
+        let last = self.last.take();
+        let (Some(main), Some((cursor_x, window))) = (controls.main, geometry) else {
+            return Controls::default();
         };
-        let mut cursor = POINT::default();
-        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
-            return controls;
-        }
         let b = main.bounds;
-        let mut window = RECT::default();
-        if unsafe { GetWindowRect(main.hwnd, &mut window) }.is_err() {
-            return controls;
+        let width = b.right - b.left;
+        if width <= 0
+            || window.left >= window.right
+            || !controls.identified
+            || !controls.parts.contains(&main)
+        {
+            return Controls::default();
         }
-        if b.right - b.left < (window.right - window.left) * 9 / 10 {
-            let width = b.right - b.left;
-            let grab = cursor.x - b.left;
-            self.last = Some((
-                main,
-                if (0..width).contains(&grab) {
+        if width < (window.right - window.left) * 9 / 10 {
+            let grab = cursor_x - b.left;
+            self.last = Some(Anchor {
+                part: main,
+                window_top: window.top,
+                grab: if (0..width).contains(&grab) {
                     grab
                 } else {
                     width / 2
                 },
-            ));
-        } else if let Some((old, grab)) = self.last.filter(|(p, _)| p.hwnd == main.hwnd) {
-            let mut new = old;
-            let width = old.bounds.right - old.bounds.left;
-            let left =
-                (cursor.x - grab).clamp(window.left, (window.right - width).max(window.left));
-            new.bounds.left = left;
-            new.bounds.right = left + width;
-            controls.main = Some(new);
-            for part in &mut controls.parts {
-                if part.hwnd == main.hwnd {
-                    *part = new;
-                }
+            });
+            return controls;
+        }
+        let Some(anchor) = last.filter(|a| a.part.hwnd == main.hwnd && a.part.pid == main.pid)
+        else {
+            // A newly opened or recycled full-width window has no known field yet.
+            return Controls::default();
+        };
+        let mut new = anchor.part;
+        let width = new.bounds.right - new.bounds.left;
+        let left =
+            (cursor_x - anchor.grab).clamp(window.left, (window.right - width).max(window.left));
+        new.bounds.left = left;
+        new.bounds.right = left + width;
+        // Offset monitors may have different virtual Y origins.
+        let dy = window.top - anchor.window_top;
+        new.bounds.top += dy;
+        new.bounds.bottom += dy;
+        controls.main = Some(new);
+        for part in &mut controls.parts {
+            if part.hwnd == main.hwnd {
+                *part = new;
             }
         }
+        self.last = Some(anchor);
         controls
     }
 }
@@ -312,17 +350,19 @@ impl Controls {
                 break;
             }
             after = hwnd;
-            let Some(main) = control(hwnd, true) else {
+            let mut pid = 0;
+            if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0 {
+                continue;
+            }
+            let Some(main) = control(hwnd, pid, true) else {
                 continue;
             };
             let mut controls = Self {
+                pid,
                 main: Some(main),
                 ..Self::default()
             };
             unsafe {
-                if GetWindowThreadProcessId(hwnd, Some(&mut controls.pid)) == 0 {
-                    continue;
-                }
                 if EnumWindows(Some(visit), LPARAM((&mut controls as *mut Self) as isize)).is_ok()
                     && controls.identified
                     && controls.parts.contains(&main)
@@ -362,7 +402,7 @@ unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
         if marker(&class) {
             controls.identified = true;
         } else if class == "WinUIDesktopWin32WindowClass" {
-            if let Some(part) = control(hwnd, controls.main.is_some_and(|p| p.hwnd == hwnd)) {
+            if let Some(part) = control(hwnd, pid, controls.main.is_some_and(|p| p.hwnd == hwnd)) {
                 controls.parts.push(part);
             }
         }
@@ -385,12 +425,98 @@ mod tests {
     fn part(id: usize, left: i32, top: i32, right: i32, bottom: i32) -> Part {
         Part {
             hwnd: HWND(id as *mut _),
+            pid: 42,
             bounds: RECT {
                 left,
                 top,
                 right,
                 bottom,
             },
+        }
+    }
+
+    fn controls(main: Part) -> Controls {
+        Controls {
+            pid: main.pid,
+            identified: true,
+            main: Some(main),
+            parts: vec![main],
+        }
+    }
+
+    #[test]
+    fn drag_tracks_grab_offset_and_accepts_final_native_geometry() {
+        let mut tracker = Follow::default();
+        let desk = display(0, 1920, 96);
+        let field = part(1, 520, 18, 760, 54);
+        let wide = part(1, 0, 18, 1920, 54);
+        let sample =
+            |tracker: &mut Follow, part, x| tracker.follow(controls(part), Some((x, desk.bounds)));
+        sample(&mut tracker, field, 550);
+        let moved = sample(&mut tracker, wide, 900);
+        assert_eq!(moved.main, Some(part(1, 870, 18, 1110, 54)));
+        assert_eq!(moved.dock(desk).unwrap().center, 990);
+        let clamped = sample(&mut tracker, wide, 1920);
+        assert_eq!(clamped.main.unwrap().bounds.right, 1920);
+        let released = part(1, 300, 20, 540, 56);
+        assert_eq!(sample(&mut tracker, released, 1300).main, Some(released));
+        assert_eq!(
+            sample(&mut tracker, wide, 600).dock(desk).unwrap().center,
+            600
+        );
+    }
+
+    #[test]
+    fn drag_between_offset_displays_tracks_native_y_origin_without_drift() {
+        let mut tracker = Follow::default();
+        let desk = display(0, 1920, 96);
+        let other = RECT {
+            left: -1920,
+            top: -420,
+            right: 0,
+            bottom: 660,
+        };
+        let field = part(1, 520, 18, 760, 54);
+        tracker.follow(controls(field), Some((540, desk.bounds)));
+        let wide = part(1, -1920, -402, 0, -366);
+        for x in [-960, -850] {
+            let moved = tracker.follow(controls(wide), Some((x, other)));
+            assert!(moved.dock(desk).is_none());
+            let dock = moved.dock(Desktop::from_area(other, other, 96)).unwrap();
+            assert_eq!((dock.center, dock.top), (x + 100, -407));
+        }
+    }
+
+    #[test]
+    fn disappearance_missing_geometry_or_changed_owner_invalidates_drag() {
+        let desk = display(0, 1920, 96);
+        let field = part(1, 520, 18, 760, 54);
+        let wide = part(1, 0, 18, 1920, 54);
+        let geometry = Some((630, desk.bounds));
+        for (next, sample) in [
+            (Controls::default(), None),
+            (controls(wide), None),
+            (controls(part(2, 0, 18, 1920, 54)), geometry),
+            (controls(Part { pid: 99, ..wide }), geometry),
+            (
+                Controls {
+                    parts: vec![],
+                    ..controls(wide)
+                },
+                geometry,
+            ),
+        ] {
+            let mut tracker = Follow::default();
+            tracker.follow(controls(field), geometry);
+            assert!(tracker.follow(next, sample).dock(desk).is_none());
+            assert!(tracker
+                .follow(controls(wide), geometry)
+                .dock(desk)
+                .is_none());
+            assert!(tracker
+                .follow(controls(field), geometry)
+                .dock(desk)
+                .is_some());
         }
     }
 

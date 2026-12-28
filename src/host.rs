@@ -60,17 +60,58 @@ unsafe fn receive(hwnd: HWND, l: LPARAM) -> bool {
     let Ok(activity) = wire::decode(bytes) else {
         return false;
     };
+    enqueue(activity, || {
+        PostMessageW(hwnd, ACTIVITY, WPARAM(0), LPARAM(0)).is_ok()
+    })
+}
+
+fn enqueue(activity: Activity, wake: impl FnOnce() -> bool) -> bool {
+    if !ACCEPT.get() {
+        return false;
+    }
     INBOX.with(|q| {
         let mut queue = q.borrow_mut();
-        if queue.len() >= 128 {
-            return false;
-        }
-        if queue.is_empty() && PostMessageW(hwnd, ACTIVITY, WPARAM(0), LPARAM(0)).is_err() {
+        if queue.len() >= 128 || (queue.is_empty() && !wake()) {
             return false;
         }
         queue.push(activity);
         true
     })
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+
+    fn job() -> Activity {
+        Activity::new("tests", "Run tests", island_sdk::Kind::Test)
+    }
+
+    #[test]
+    fn disabling_discards_pending_events_and_rejects_new_ones() {
+        accept(true);
+        assert!(enqueue(job(), || true));
+        accept(false);
+        assert!(drain().is_empty());
+        assert!(!enqueue(job(), || panic!("disabled receiver was woken")));
+        assert!(drain().is_empty());
+    }
+
+    #[test]
+    fn a_failed_wakeup_never_strands_an_event_and_capacity_is_bounded() {
+        accept(true);
+        assert!(!enqueue(job(), || false));
+        assert!(drain().is_empty());
+        assert!(enqueue(job(), || true));
+        for _ in 1..128 {
+            assert!(enqueue(job(), || panic!("duplicate wakeup")));
+        }
+        assert!(!enqueue(job(), || panic!("queue full")));
+        assert_eq!(drain().len(), 128);
+        assert!(!enqueue(job(), || false));
+        assert!(drain().is_empty());
+        accept(false);
+    }
 }
 
 pub fn hand(enabled: bool) {
