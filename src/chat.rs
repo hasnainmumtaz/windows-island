@@ -315,7 +315,7 @@ fn watch(out: Shared, rx: mpsc::Receiver<()>) {
     let Ok(mut detector) = Detector::new() else {
         return;
     };
-    loop {
+    while matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         let windows = presence::chat_windows();
         let alive = |key: &isize| windows.iter().any(|w| w.0 as isize == *key);
         detector.groups.retain(|k, _| alive(k));
@@ -325,6 +325,10 @@ fn watch(out: Shared, rx: mpsc::Receiver<()>) {
         for &hwnd in &windows {
             // UIA can block. Never hold the snapshot lock during a COM call,
             // and let each window's busy signal expire independently.
+            // An opt-out during one call must stop the rest of the scan.
+            if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                return;
+            }
             let reading = detector.read(hwnd);
             if let Ok(mut rows) = out.lock() {
                 rows.record(hwnd.0 as isize, reading, Instant::now());

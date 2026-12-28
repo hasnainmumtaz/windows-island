@@ -37,6 +37,7 @@ pub(super) struct Asset {
     id: u64,
     size: u64,
     digest: String,
+    signature_id: u64,
 }
 
 // No executable search in the working directory, user PATH or release archive.
@@ -135,6 +136,23 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
     }
 
     let name = format!("Windows-Island-v{version}-windows-x64.zip");
+    let signatures = format!("{name}.sig");
+    let mut matches = release["assets"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(|a| a["name"].as_str() == Some(&signatures));
+    let signature = matches.next().ok_or("Missing release signature")?;
+    if matches.next().is_some()
+        || signature["state"] != "uploaded"
+        || signature["size"] != super::signature::SIZE
+    {
+        return Err(INVALID);
+    }
+    let signature_id = signature["id"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .ok_or(INVALID)?;
     let mut entries = release["assets"]
         .as_array()
         .ok_or(INVALID)?
@@ -155,7 +173,11 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or(INVALID)?
         .to_ascii_lowercase();
+    if id == signature_id {
+        return Err(INVALID);
+    }
     Ok(Some(Asset {
+        signature_id,
         version,
         id,
         size,
@@ -178,6 +200,9 @@ pub(super) fn latest(current: Version) -> Result<Option<Asset>, &'static str> {
 pub(super) fn download(asset: &Asset) -> Result<Package, &'static str> {
     let dir = cli_dir()?;
     // Never use a publisher-supplied download URL or any tag as an argument.
+    let signed = format!("repos/{REPO}/releases/assets/{}", asset.signature_id);
+    let signature = api(&dir, &signed, Some(super::signature::SIZE))?;
+    super::signature::verify(asset.version, &asset.digest, &signature)?;
     let endpoint = format!("repos/{REPO}/releases/assets/{}", asset.id);
     let bytes = api(&dir, &endpoint, Some(asset.size))?;
     Ok(Package {
@@ -206,6 +231,9 @@ mod tests {
                 "name": "Windows-Island-v0.3.10-windows-x64.zip",
                 "id": 42, "size": 300, "state": "uploaded",
                 "digest": format!("sha256:{}", "ba".repeat(32))
+            },{
+                "name": "Windows-Island-v0.3.10-windows-x64.zip.sig",
+                "id": 41, "size": 64, "state": "uploaded"
             }]
         })
     }
@@ -221,6 +249,10 @@ mod tests {
         for replacement in [
             Asset {
                 version: Version(0, 3, 11),
+                ..asset.clone()
+            },
+            Asset {
+                signature_id: 75,
                 ..asset.clone()
             },
             Asset {
@@ -268,6 +300,28 @@ mod tests {
             let mut changed = repo.clone();
             changed[field] = value;
             assert!(!trusted_repo(&changed));
+        }
+    }
+
+    #[test]
+    fn requires_one_distinct_signature_for_the_exact_archive() {
+        let mut unsigned = release();
+        let signature = unsigned["assets"].as_array_mut().unwrap().pop().unwrap();
+        assert!(select(&unsigned, OLD).is_err());
+        let mut duplicate = release();
+        duplicate["assets"].as_array_mut().unwrap().push(signature);
+        assert!(select(&duplicate, OLD).is_err());
+        for (key, value) in [
+            ("id", json!(0)),
+            ("id", json!(42)),
+            ("name", json!("other.zip.sig")),
+            ("size", json!(63)),
+            ("size", json!(65)),
+            ("state", json!("open")),
+        ] {
+            let mut changed = release();
+            changed["assets"][1][key] = value;
+            assert!(select(&changed, OLD).is_err(), "{key}");
         }
     }
 

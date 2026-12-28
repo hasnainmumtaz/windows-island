@@ -18,7 +18,7 @@ island-core = { path = "crates/island-core" }
 island-sdk = { path = "crates/island-sdk" }
 tiny-skia = "0.11.4"
 windows = { version = "0.58", features = [
-    "Foundation", "Media_Control", "Graphics_Imaging", "Storage_Streams",
+    "Security_Cryptography_Core", "Foundation", "Media_Control", "Graphics_Imaging", "Storage_Streams",
     "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints", "Win32_System_Com",
     "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT",

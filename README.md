@@ -24,7 +24,7 @@
 2. Extract both executables into a writable folder and run **Windows Island.exe**. Keep **island-dev.exe** beside it for terminal integrations.
 3. Click the island or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. Start a focus timer to try it, or open **Activities** to see running work.
 
-The app runs without an installer, startup entry or background service. It saves preferences alongside the executables. Release binaries are unsigned.
+The app runs without an installer, startup entry or background service. It saves preferences alongside the executables. New update packages require a publisher signature. The executables have no Windows Authenticode signature. See [updates and recovery](docs/UPDATES.md).
 
 ## Arrange your displays
 

@@ -6,7 +6,7 @@ mod hub;
 mod prefs;
 use hub::{chat_key, Hub, MUSIC, ROWS, TIMER};
 use island_core::{Key, Kind, State};
-use prefs::Preferences;
+use prefs::{Preferences, SettingsFile};
 mod chat;
 mod desktop;
 mod draw;
@@ -70,9 +70,22 @@ fn run() -> Result<()> {
     let rolled_back = flags.iter().any(|a| a == "--update-rolled-back");
     if rolled_back {
         app.prefs.auto_update = false;
-        let _ = app.prefs.save();
+        app.settings.save(&app.prefs);
     }
     let mut updates = update::Updates::new(rolled_back);
+    let mut warning = app.settings.warning();
+    if let Some(message) = warning {
+        // Avoid promising a permanent opt-out when recovery could only
+        // disable updates in memory.
+        updates.notice = None;
+        if rolled_back {
+            tray.notify(&format!(
+                "Previous version restored. Updates are off for this session. {message}"
+            ));
+        } else {
+            tray.notify(message);
+        }
+    }
     app.visible = !flags.iter().any(|a| a == "--start-hidden");
     app.update(&mut screens)?;
     if flags.iter().any(|a| a == "--after-update") {
@@ -95,7 +108,13 @@ fn run() -> Result<()> {
                     .flatten()
             }) {
                 let action = if action == Action::Menu {
-                    tray.menu(app.visible, &app.prefs, screens[0].window.hotkey, &updates)
+                    tray.menu(
+                        app.visible,
+                        &app.prefs,
+                        app.settings.warning().is_some(),
+                        screens[0].window.hotkey,
+                        &updates,
+                    )
                 } else {
                     Some(action)
                 };
@@ -107,9 +126,7 @@ fn run() -> Result<()> {
                         Action::CheckUpdates => updates.start(true),
                         Action::ToggleUpdates => {
                             app.prefs.auto_update = !app.prefs.auto_update;
-                            if app.prefs.save().is_err() {
-                                tray.notify("Cannot save update preferences in this folder.");
-                            }
+                            app.settings.save(&app.prefs);
                             updates.toggle(app.prefs.auto_update);
                         }
                         _ => {
@@ -130,6 +147,12 @@ fn run() -> Result<()> {
             }
         }
         app.update(&mut screens)?;
+        if warning != app.settings.warning() {
+            warning = app.settings.warning();
+            if let Some(message) = warning {
+                tray.notify(message);
+            }
+        }
         if let Some(update) = updates.tick(
             app.prefs.auto_update,
             app.open
@@ -216,6 +239,7 @@ struct App {
     page: Page,
     open: bool,
     prefs: Preferences,
+    settings: SettingsFile,
     hub: Hub,
     display_keys: Vec<Displayed>,
     display_detail: Option<Displayed>,
@@ -243,7 +267,7 @@ impl App {
     fn new() -> Self {
         let now = Instant::now();
         let mut volume = Volume::new();
-        let prefs = Preferences::load();
+        let (prefs, settings) = SettingsFile::load();
         host::accept(prefs.track_dev);
         Self {
             panel: 0,
@@ -259,6 +283,7 @@ impl App {
             page: Page::Focus,
             open: false,
             prefs,
+            settings,
             hub: Hub::default(),
             display_keys: Vec::new(),
             display_detail: None,
@@ -385,16 +410,12 @@ impl App {
             Action::ToggleChat => {
                 self.prefs.track_chat = !self.prefs.track_chat;
                 self.hub.sync_chats(Vec::new(), Instant::now());
-                self.watcher = if self.watcher.is_some() {
-                    None
-                } else {
-                    Some(chat::Watcher::start())
-                };
+                self.watcher = self.prefs.track_chat.then(chat::Watcher::start);
             }
             _ => {}
         }
         if before != self.prefs {
-            let _ = self.prefs.save();
+            self.settings.save(&self.prefs);
         }
     }
 
@@ -640,7 +661,7 @@ impl App {
         self.dirty = true;
         if let Some((x, y)) = g.pending {
             self.prefs.set_position(g.screen, x, y);
-            let _ = self.prefs.save();
+            self.settings.save(&self.prefs);
         } else {
             self.press(&screen.window, g.click, 0.);
         }

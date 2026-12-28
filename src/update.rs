@@ -2,6 +2,7 @@
 mod archive;
 mod github;
 mod install;
+mod signature;
 use crate::model::Phase;
 use install::Installed;
 use island_core::{Board, Key, Kind, State};

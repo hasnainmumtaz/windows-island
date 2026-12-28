@@ -41,22 +41,32 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  release:
+  draft-release:
     needs: build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
+      pull-requests: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify merged source and main checks
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-release.ps1 -Tag $env:GITHUB_REF_NAME -Commit $env:GITHUB_SHA
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-x64
           path: dist
-      - name: Verify archive and publish release
+      - name: Verify archive and stage a draft for local signing
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check *.zip.sha256
           gh release create "$GITHUB_REF_NAME" *.zip *.zip.sha256 \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
