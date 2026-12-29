@@ -21,9 +21,11 @@
 
 ## Quick start
 
-1. Download the **Windows x64 ZIP** from the [latest release](https://github.com/hasnainmumtaz/windows-island/releases/latest). You need access to this private repository.
+1. Download the **Windows x64 ZIP** from the [latest release](https://github.com/hasnainmumtaz/windows-island/releases/latest). Choose the file ending in `-windows-x64.zip`. The source archives require a local build.
 2. Extract both executables into a writable folder and run **Windows Island.exe**. Keep **island-dev.exe** beside it for terminal integrations.
 3. Click the island or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. Start a focus timer to try it, or open **Activities** to see running work.
+
+**Already using v0.7.0 or earlier?** After the repository becomes public, [upgrade manually once](docs/UPDATES.md#install-a-release-manually). Replace both executables in your existing folder and keep `island-settings.ini`.
 
 The app runs without an installer or background service. It saves preferences alongside the executables. New update packages require a publisher signature. The executables have no Windows Authenticode signature. See [updates and recovery](docs/UPDATES.md).
 
@@ -122,7 +124,7 @@ The [Rust SDK](docs/DEVELOPERS.md#publish-from-another-rust-project) lets your t
 
 ## Updates and privacy
 
-- **Updates** use your existing [GitHub CLI](https://cli.github.com/) sign-in. Check the installed version in the tray menu. See [setup and recovery](docs/UPDATES.md) for automatic updates, verification and rollback.
+- **Updates** on v0.8.0 and later check public releases without a GitHub sign-in. The updater can use an existing GitHub CLI sign-in if anonymous access fails. Check your version in the tray menu. See [updates and recovery](docs/UPDATES.md) for verification and rollback.
 - **ChatGPT and Skydive** provide window or control metadata. Windows Island does not read your messages, capture the screen or start the microphone. [Skydive's own permissions](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still apply.
 - **Developer activity** travels through local Windows messages. Keep sensitive data out of activity labels. Turn off **Accept developer activities** to stop receiving them.
 

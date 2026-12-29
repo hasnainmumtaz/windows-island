@@ -10,7 +10,7 @@ Harassment, discrimination, threats, sexual comments, personal attacks and repea
 
 ## Raise a concern
 
-Contact the project maintainer [@hasnainmumtaz](https://github.com/hasnainmumtaz) privately. If you need a private channel, ask the person who shared the repository with you for an introduction or open a blank issue titled **Request a private contact channel** if Issues is available. Keep names, evidence and details of the incident out of that request.
+Contact the project maintainer [@hasnainmumtaz](https://github.com/hasnainmumtaz) privately. If you need a private channel, ask a project contact for an introduction or open a blank issue titled **Request a private contact channel** if Issues is available. Keep names, evidence and details of the incident out of that request.
 
 In private, share what happened, where it happened and any relevant links you feel comfortable sharing. If the concern involves the maintainer, you can use [GitHub’s reporting process](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) for conduct on GitHub.
 
