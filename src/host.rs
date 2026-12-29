@@ -18,6 +18,7 @@ use windows::{
 // The primary is the only SDK endpoint, hotkey owner, timer and tray host.
 const CLASS: PCWSTR = w!("WindowsIsland.Rust.Overlay.1");
 const MIRROR: PCWSTR = w!("WindowsIsland.Rust.Mirror.1");
+const SNOW: PCWSTR = w!("WindowsIsland.Rust.Snow.1");
 pub const RAISE: u32 = WM_APP + 2;
 pub const ACTIVITY: u32 = WM_APP + 3;
 use island_sdk::{wire, Activity};
@@ -202,6 +203,15 @@ pub fn events(out: &mut Vec<Event>) -> Result<bool> {
     Ok(true)
 }
 
+unsafe extern "system" fn snow_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_CLOSE | WM_COPYDATA => LRESULT(0),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
 pub struct Window {
     pub hwnd: HWND,
     pub icon: HICON,
@@ -251,26 +261,67 @@ impl Window {
             if RegisterClassW(&mirror_class) == 0 {
                 return Err(Error::from_win32());
             }
-            Ok(Some(Self::open(instance, icon, Some(lock))?))
+            // The decorative strip skips the event queue, hotkey and SDK endpoint.
+            // Failing to register this optional class must not block startup.
+            let snow_class = WNDCLASSW {
+                lpszClassName: SNOW,
+                lpfnWndProc: Some(snow_proc),
+                ..class
+            };
+            let _ = RegisterClassW(&snow_class);
+            Ok(Some(Self::open(instance, icon, Some(lock), None)?))
         }
     }
 
     pub fn mirror(&self) -> Result<Self> {
-        Self::open(unsafe { GetModuleHandleW(None)? }.into(), self.icon, None)
+        Self::open(
+            unsafe { GetModuleHandleW(None)? }.into(),
+            self.icon,
+            None,
+            None,
+        )
     }
 
-    fn open(instance: HINSTANCE, icon: HICON, lock: Option<HANDLE>) -> Result<Self> {
+    pub fn snow_layer(&self) -> Result<Self> {
+        Self::open(
+            unsafe { GetModuleHandleW(None)? }.into(),
+            self.icon,
+            None,
+            Some(self.hwnd),
+        )
+    }
+
+    fn open(
+        instance: HINSTANCE,
+        icon: HICON,
+        lock: Option<HANDLE>,
+        owner: Option<HWND>,
+    ) -> Result<Self> {
         unsafe {
+            let mut style = WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            let class = if owner.is_some() {
+                // Pass clicks through the entire layered window, including opaque snow.
+                style |= WS_EX_TRANSPARENT;
+                SNOW
+            } else if lock.is_some() {
+                CLASS
+            } else {
+                MIRROR
+            };
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                if lock.is_some() { CLASS } else { MIRROR },
-                w!("Windows Island"),
+                style,
+                class,
+                if owner.is_some() {
+                    w!("")
+                } else {
+                    w!("Windows Island")
+                },
                 WS_POPUP,
                 0,
                 0,
                 1,
                 1,
-                None,
+                owner.unwrap_or_default(),
                 None,
                 instance,
                 None,
@@ -400,5 +451,78 @@ impl Drop for Window {
                 let _ = CloseHandle(lock);
             }
         }
+    }
+}
+
+#[test]
+fn snow_layer_lifecycle() -> Result<()> {
+    use crate::{draw::TextCache, winter::Drift};
+
+    unsafe {
+        // Process-local classes only. Window::create would signal an installed island.
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let mirror = WNDCLASSW {
+            hInstance: instance,
+            lpszClassName: MIRROR,
+            lpfnWndProc: Some(mirror_proc),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassW(&mirror), 0);
+        assert_ne!(
+            RegisterClassW(&WNDCLASSW {
+                lpszClassName: SNOW,
+                lpfnWndProc: Some(snow_proc),
+                ..mirror
+            }),
+            0
+        );
+        let mut owner = Window::open(instance, HICON::default(), None, None)?;
+        let desk = Desktop::read();
+        let origin = (GetSystemMetrics(SM_XVIRTUALSCREEN) - 1024, desk.top + 48);
+        owner.render(desk, origin, &Pixmap::new(172, 38).unwrap())?;
+        owner.show(true);
+        let mut before = RECT::default();
+        GetWindowRect(owner.hwnd, &mut before)?;
+
+        let mut drift = Drift::default();
+        let mut cache = TextCache::default();
+        let now = std::time::Instant::now();
+        drift.update(&owner, desk, now, false, &mut cache);
+        let snow = GetWindow(owner.hwnd, GW_ENABLEDPOPUP)?;
+        assert_ne!(snow, owner.hwnd);
+        assert_eq!(GetWindow(snow, GW_OWNER)?, owner.hwnd);
+        assert!(IsWindowVisible(snow).as_bool());
+        assert_ne!(GetForegroundWindow(), snow);
+        let flags = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        assert_eq!(GetWindowLongW(snow, GWL_EXSTYLE) as u32 & flags.0, flags.0);
+        let send = |msg| SendMessageW(snow, msg, WPARAM(0), LPARAM(0)).0;
+        assert_eq!(send(WM_NCHITTEST), HTTRANSPARENT as isize);
+        assert_eq!(send(WM_MOUSEACTIVATE), MA_NOACTIVATE as isize);
+        let mut strip = RECT::default();
+        GetWindowRect(snow, &mut strip)?;
+        assert_eq!((strip.left, strip.right), (before.left, before.right));
+        assert!(strip.top < before.top && strip.bottom >= before.top);
+
+        drift.pause();
+        assert!(!IsWindowVisible(snow).as_bool());
+        drift.update(&owner, desk, now, false, &mut cache);
+        assert!(IsWindowVisible(snow).as_bool());
+        let mut after = RECT::default();
+        GetWindowRect(owner.hwnd, &mut after)?;
+        assert_eq!(after, before);
+
+        // A settled bank still follows a drag and an activity width change.
+        let moved = (origin.0 + 60, origin.1 + 45);
+        owner.render(desk, moved, &Pixmap::new(222, 40).unwrap())?;
+        drift.update(&owner, desk, now, false, &mut cache);
+        GetWindowRect(snow, &mut strip)?;
+        GetWindowRect(owner.hwnd, &mut after)?;
+        assert_eq!((strip.left, strip.right), (after.left, after.right));
+        assert!(strip.top < after.top && strip.bottom >= after.top);
+        drop(drift);
+        assert!(!IsWindow(snow).as_bool());
+        drop(owner);
+        UnregisterClassW(SNOW, instance)?;
+        UnregisterClassW(MIRROR, instance)
     }
 }

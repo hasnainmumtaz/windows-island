@@ -963,7 +963,11 @@ impl App {
         // The primary's timer keeps all displays updated even while it is hidden.
         let mut interval = if self.grab.is_some() { 16 } else { 380 };
         for (index, screen) in screens.iter_mut().enumerate() {
+            if !self.prefs.winter.active(self.info.month) {
+                screen.drift = winter::Drift::default();
+            }
             if !self.visible || screen.fullscreen {
+                screen.drift.pause();
                 screen.window.show(false);
                 screen.hover = Button::None;
                 screen.winter = winter::Scene::default();
@@ -1100,6 +1104,17 @@ impl App {
                     screen.window.show(false);
                 }
             }
+        }
+        if !winter || !screen.window.visible {
+            screen.drift.pause();
+        } else {
+            screen.drift.update(
+                &screen.window,
+                screen.desk,
+                now,
+                self.animate_winter,
+                &mut screen.cache,
+            );
         }
         Ok(if screen.moving {
             16

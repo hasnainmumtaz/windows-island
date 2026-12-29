@@ -423,3 +423,33 @@ fn render_winter() {
         pix.save_png(dir.join(format!("{name}.png"))).unwrap();
     }
 }
+
+#[test]
+#[ignore = "renders the snow buildup at 0, 5, 20 and 45 seconds"]
+fn render_drift() {
+    let dir = Path::new("target/screenshots");
+    fs::create_dir_all(dir).unwrap();
+    let mut image = backdrop(840, 110);
+    for (i, secs) in [0, 5, 20, 45].into_iter().enumerate() {
+        let clock = sample_compact(
+            Mode::Idle,
+            SCALE,
+            Some((86, false)),
+            false,
+            Some(crate::winter::Frame::default()),
+        );
+        let cx = 105 + i as i32 * 210;
+        place(&mut image, &clock, cx, 40);
+        let snow = crate::winter::sample_drift(secs, SCALE);
+        image.draw_pixmap(
+            cx * 2 - snow.width() as i32 / 2,
+            64,
+            snow.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+    rounded(&mut image, 28.);
+    image.save_png(dir.join("snow-drift.png")).unwrap();
+}
