@@ -3,6 +3,7 @@ members = ["crates/island-sdk", "crates/island-core", "crates/island-dev"]
 resolver = "2"
 
 [package]
+license = "MIT"
 name = "windows-island"
 version = "0.6.1"
 edition = "2021"

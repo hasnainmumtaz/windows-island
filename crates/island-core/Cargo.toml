@@ -1,4 +1,5 @@
 [package]
+license = "MIT"
 name = "island-core"
 version = "0.1.0"
 description = "Activity ordering, lifecycle and attention policy for a desktop island"

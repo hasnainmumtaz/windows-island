@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Setup and troubleshooting
+    url: https://github.com/hasnainmumtaz/windows-island/blob/main/SUPPORT.md
+    about: Find instructions for displays, integrations, updates and recovery.
+  - name: Report a security concern privately
+    url: https://github.com/hasnainmumtaz/windows-island/blob/main/SECURITY.md
+    about: Read the private reporting instructions before posting details.
+  - name: Report a conduct concern privately
+    url: https://github.com/hasnainmumtaz/windows-island/blob/main/CODE_OF_CONDUCT.md
+    about: Find out how to contact the maintainer about an incident.

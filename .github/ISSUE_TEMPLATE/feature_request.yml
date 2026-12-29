@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a workflow or improvement for Windows Island.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing requests first. Use sample data and keep private conversations, paths and credentials out of examples.
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task and what slows you down today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How should the island help?
+      description: Explain what should appear, when it should change and what you should be able to do.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What have you tried and where does it fall short?
