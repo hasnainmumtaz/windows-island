@@ -21,6 +21,7 @@ pub struct View<'a> {
     pub pin: bool,
     pub hover: Button,
     pub elapsed: f32,
+    pub winter: Option<crate::winter::Frame>,
 }
 
 fn blend(a: u32, b: u32, t: f32) -> u32 {
@@ -100,7 +101,11 @@ fn compact(c: &mut Canvas, v: &View, mode: Mode) {
         }
         Mode::Chat(reply) => chat_badge(c, v, reply, false),
         Mode::Idle => {
-            c.sun(22., 19., 10.5, 0x0e0e0f);
+            if let Some(winter) = v.winter {
+                winter.paint(c);
+            } else {
+                c.sun(22., 19., 10.5, 0x0e0e0f);
+            }
             c.label(&v.info.time, 37., 18.6, 64., 14., Bold, WHITE, true);
             c.rect(106., 13., 1., 12., 0.5, 0x3f3f42);
             match v.info.battery {

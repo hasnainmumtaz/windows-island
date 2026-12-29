@@ -1,3 +1,4 @@
+use crate::prefs::Winter;
 use std::mem::size_of;
 use windows::{
     core::{w, HSTRING, PCWSTR},
@@ -22,6 +23,7 @@ pub enum Action {
     ToggleDisplays,
     ResetPositions,
     ToggleVolume,
+    SetWinter(Winter),
     ToggleChat,
     ToggleSkydive,
     ToggleDev,
@@ -149,6 +151,11 @@ impl Tray {
             env!("CARGO_PKG_VERSION"),
             updates.status()
         ));
+        let winter_items = [
+            (Winter::Auto, w!("Automatic (December to February)")),
+            (Winter::On, w!("Always on")),
+            (Winter::Off, w!("Off")),
+        ];
         let items = [
             (
                 Action::TogglePanel,
@@ -187,6 +194,7 @@ impl Tray {
                 check(prefs.show_volume),
                 w!("Show &volume changes"),
             ),
+            (Action::Menu, MF_POPUP, w!("Winter scene")),
             (
                 Action::ToggleChat,
                 check(prefs.track_chat),
@@ -246,6 +254,22 @@ impl Tray {
                 AppendMenuW(popup.0, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
             }
             for (index, &(_, flags, label)) in items.iter().enumerate() {
+                if flags == MF_POPUP {
+                    let submenu = Popup(CreatePopupMenu().ok()?);
+                    for (i, &(setting, text)) in winter_items.iter().enumerate() {
+                        AppendMenuW(
+                            submenu.0,
+                            check(prefs.winter == setting),
+                            items.len() + i + 1,
+                            text,
+                        )
+                        .ok()?;
+                    }
+                    AppendMenuW(popup.0, flags, submenu.0 .0 as usize, label).ok()?;
+                    // DestroyMenu on the parent now owns the submenu as well.
+                    std::mem::forget(submenu);
+                    continue;
+                }
                 AppendMenuW(popup.0, flags, index + 1, label).ok()?;
             }
             let hwnd = self.data.hWnd;
@@ -263,6 +287,11 @@ impl Tray {
             );
             let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
             let index = (id.0 as usize).checked_sub(1)?;
+            if index >= items.len() {
+                return winter_items
+                    .get(index - items.len())
+                    .map(|item| Action::SetWinter(item.0));
+            }
             items.get(index).map(|item| item.0)
         }
     }

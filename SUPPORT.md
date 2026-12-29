@@ -7,10 +7,10 @@
 | Install the app or start it with Windows | [Quick start](README.md#quick-start) |
 | Reset a misplaced island or configure a second monitor | [Arrange your displays](README.md#arrange-your-displays) |
 | Troubleshoot simultaneous replies or a floating dock | [ChatGPT replies](README.md#chatgpt-replies) · [Skydive](README.md#skydive) |
-| Connect a build, test or local server | [Developer guide](https://windows-island-site.vercel.app/developers) · [Rust SDK](docs/DEVELOPERS.md) |
+| Connect a build, test or local server | [Developer guide](https://windowsisland.vercel.app/developers) · [Rust SDK](docs/DEVELOPERS.md) |
 | Check an update or recover a previous version | [Updates and recovery](docs/UPDATES.md) |
 
-The app repository and release downloads are private. If you need access, contact the person who invited you. The [project website](https://windows-island-site.vercel.app) also has a [privacy notice](https://windows-island-site.vercel.app/privacy) and [terms](https://windows-island-site.vercel.app/terms).
+The app repository and release downloads are private. If you need access, contact the person who invited you. The [project website](https://windowsisland.vercel.app) also has a [privacy notice](https://windowsisland.vercel.app/privacy) and [terms](https://windowsisland.vercel.app/terms).
 
 ## Report a bug or suggest a feature
 

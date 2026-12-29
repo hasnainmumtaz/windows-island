@@ -11,6 +11,19 @@ const DISPLAYS: usize = 16;
 const UNITS: f32 = 60_000.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Winter {
+    Auto,
+    On,
+    Off,
+}
+
+impl Winter {
+    pub fn active(self, month: u16) -> bool {
+        self == Self::On || (self == Self::Auto && matches!(month, 12 | 1 | 2))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Preferences {
     pub pinned: bool,
     pub hide_fullscreen: bool,
@@ -20,6 +33,7 @@ pub struct Preferences {
     pub track_dev: bool,
     pub auto_update: bool,
     pub all_displays: bool,
+    pub winter: Winter,
     positions: [Option<(u16, u16)>; DISPLAYS],
     displays: [Option<u128>; DISPLAYS],
 }
@@ -35,6 +49,7 @@ impl Default for Preferences {
             track_dev: true,
             auto_update: true,
             all_displays: true,
+            winter: Winter::Auto,
             positions: [None; DISPLAYS],
             displays: [None; DISPLAYS],
         }
@@ -163,6 +178,15 @@ impl Preferences {
                 continue;
             }
             let switch = match key.as_str() {
+                "winter" => {
+                    prefs.winter = match value.as_str() {
+                        "auto" => Winter::Auto,
+                        "on" => Winter::On,
+                        "off" => Winter::Off,
+                        _ => return Err(invalid()),
+                    };
+                    continue;
+                }
                 "pinned" => &mut prefs.pinned,
                 "hide_fullscreen" => &mut prefs.hide_fullscreen,
                 "show_volume" => &mut prefs.show_volume,
@@ -198,6 +222,12 @@ impl Preferences {
             .into_iter()
             .map(|(key, value)| (key.to_owned(), Some(value.to_string()), false))
             .collect();
+        let winter = match self.winter {
+            Winter::Auto => "auto",
+            Winter::On => "on",
+            Winter::Off => "off",
+        };
+        settings.push(("winter".into(), Some(winter.into()), false));
         settings.extend((0..DISPLAYS).map(|i| {
             let value = self.position(i).map(|(x, y)| format!("{x},{y}"));
             (format!("position_{i}"), value, false)
@@ -355,6 +385,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn winter_uses_the_local_season_until_overridden() {
+        let mut prefs = Preferences::parse("track_chat=off").unwrap();
+        assert_eq!(prefs.winter, Winter::Auto);
+        for month in 1..=12 {
+            assert_eq!(prefs.winter.active(month), !(3..=11).contains(&month));
+            assert!(Winter::On.active(month));
+            assert!(!Winter::Off.active(month));
+        }
+        for winter in [Winter::On, Winter::Off, Winter::Auto] {
+            prefs.winter = winter;
+            let saved = prefs.render("winter=auto # season\n");
+            assert!(saved.contains("# season"));
+            assert_eq!(Preferences::parse(&saved).unwrap(), prefs);
+        }
+        assert!(Preferences::parse("winter=maybe").is_err());
+    }
+
+    #[test]
     fn existing_settings_adopt_all_displays_once() {
         let mut prefs = Preferences::parse("track_chat=false\npinned=true").unwrap();
         assert!(prefs.all_displays);
@@ -389,7 +437,7 @@ mod tests {
                 ..Preferences::default()
             };
             let text = prefs.render("");
-            assert_eq!(text.lines().count(), 8);
+            assert_eq!(text.lines().count(), 9);
             assert_eq!(Preferences::parse(&text).unwrap(), prefs);
             assert_eq!(prefs.render(&text), text);
         }

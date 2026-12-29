@@ -24,6 +24,7 @@ mod tray;
 mod ui;
 mod update;
 mod volume;
+mod winter;
 
 use crate::{
     desktop::{Desktop, Info},
@@ -270,6 +271,7 @@ struct App {
     next_info: Instant,
     next_poll: Instant,
     next_draw: Instant,
+    animate_winter: bool,
     next_dock: Instant,
     collapse: Instant,
     sound_until: Instant,
@@ -314,6 +316,7 @@ impl App {
             next_poll: now,
             next_info: now,
             next_draw: now,
+            animate_winter: winter::motion_enabled(),
             next_dock: now,
             collapse: now,
             sound_until: now,
@@ -411,6 +414,7 @@ impl App {
                 self.prefs.hide_fullscreen = !self.prefs.hide_fullscreen;
                 self.next_poll = Instant::now();
             }
+            Action::SetWinter(setting) => self.prefs.winter = setting,
             Action::ToggleVolume => self.prefs.show_volume = !self.prefs.show_volume,
             Action::ShowActivities => self.show_board(),
             Action::ToggleDev => {
@@ -734,6 +738,9 @@ impl App {
                 }
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
+                if e.msg == WM_SETTINGCHANGE {
+                    self.animate_winter = winter::motion_enabled();
+                }
                 self.next_info = Instant::now();
                 self.next_poll = Instant::now();
                 self.dirty = true;
@@ -959,6 +966,7 @@ impl App {
             if !self.visible || screen.fullscreen {
                 screen.window.show(false);
                 screen.hover = Button::None;
+                screen.winter = winter::Scene::default();
                 continue;
             }
             interval = interval.min(self.render_screen(screen, index, now)?);
@@ -998,7 +1006,13 @@ impl App {
                     .hub
                     .visible_chats()
                     .any(|s| s.reply == chat::Reply::Generating));
-        if self.dirty || changed || screen.moving || (wave && now >= self.next_draw) {
+        let winter = self.prefs.winter.active(self.info.month) && screen.dock.is_none();
+        let snowfall = screen.winter.tick(
+            now,
+            winter && self.animate_winter && matches!(mode, Mode::Idle),
+            hover == Button::Expand,
+        );
+        if self.dirty || changed || screen.moving || snowfall || (wave && now >= self.next_draw) {
             // Only the expanded view owns the click map. Painting a compact
             // island on another display must never clear that panel's actions.
             if panel {
@@ -1030,6 +1044,7 @@ impl App {
                 pin: self.prefs.pinned,
                 hover,
                 elapsed: now.saturating_duration_since(self.started).as_secs_f32(),
+                winter: winter.then(|| screen.winter.frame(now, self.started)),
             };
             let (shown, opacity) = if t < 0.22 {
                 (screen.motion.from, 1. - t / 0.22)
@@ -1082,6 +1097,8 @@ impl App {
             45
         } else if wave {
             50
+        } else if let Some(interval) = screen.winter.interval() {
+            interval
         } else if panel {
             85
         } else {

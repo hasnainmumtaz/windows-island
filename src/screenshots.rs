@@ -108,6 +108,7 @@ fn render_docs() {
     let dir = Path::new("target/screenshots");
     fs::create_dir_all(dir).unwrap();
     let info = Info {
+        month: 6,
         time: "9:41".into(),
         date: "Mon, Jun 15".into(),
         short_date: "Mon".into(),
@@ -137,6 +138,7 @@ fn render_docs() {
             pin: false,
             hover: Button::None,
             elapsed: 0.94,
+            winter: None,
         };
         ui::paint(&mut cache, SCALE, &view, mode, mode.size(), 1.)
     };
@@ -281,4 +283,91 @@ fn skydive_gallery() {
         place(&mut gallery, &frame, x, y);
     }
     gallery.save_png(dir.join("skydive.png")).unwrap();
+}
+
+fn sample_clock(
+    mode: Mode,
+    scale: f32,
+    battery: Option<(u8, bool)>,
+    blank: bool,
+    winter: Option<crate::winter::Frame>,
+) -> Pixmap {
+    let info = Info {
+        month: 12,
+        time: if blank { "" } else { "9:41 AM" }.into(),
+        date: "Mon, Dec 15".into(),
+        short_date: if blank { "" } else { "Mon 15" }.into(),
+        battery,
+    };
+    let view = View {
+        hub: &Hub::default(),
+        now: Instant::now(),
+        chat_icon: None,
+        info: &info,
+        track: None,
+        focus: &Focus::default(),
+        sound: None,
+        pin: false,
+        hover: Button::None,
+        elapsed: 0.,
+        winter,
+    };
+    ui::paint(
+        &mut TextCache::default(),
+        scale,
+        &view,
+        mode,
+        mode.size(),
+        1.,
+    )
+}
+
+#[test]
+fn winter_changes_only_the_idle_icon_and_margins() {
+    let now = Instant::now();
+    let mut scene = crate::winter::Scene::default();
+    scene.tick(now, true, true);
+    let wave = scene.frame(now + Duration::from_millis(600), now);
+    for scale in [1., 1.5, 2.] {
+        for mode in [Mode::Idle, Mode::Charge, Mode::Timer] {
+            let draw = |winter| sample_clock(mode, scale, Some((100, true)), false, winter);
+            let normal = draw(None);
+            let snow = draw(Some(wave));
+            if mode != Mode::Idle {
+                assert_eq!(normal.data(), snow.data());
+                continue;
+            }
+            assert!(normal.data() != snow.data());
+            assert_eq!(normal.width(), snow.width());
+            assert_eq!(normal.height(), snow.height());
+            // Every pixel in the clock, separator and battery band is unchanged.
+            for y in (10. * scale) as u32..(28. * scale) as u32 {
+                for x in (38. * scale) as u32..snow.width() {
+                    assert_eq!(snow.pixel(x, y), normal.pixel(x, y));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "renders standalone winter clocks"]
+fn render_winter() {
+    let dir = Path::new("target/screenshots");
+    fs::create_dir_all(dir).unwrap();
+    for (name, battery) in [
+        ("winter-clock", None),
+        ("winter-full", Some((100, true))),
+        ("winter-blank", None),
+    ] {
+        let pix = sample_clock(
+            Mode::Idle,
+            4.,
+            battery,
+            name == "winter-blank",
+            Some(crate::winter::Frame::default()),
+        );
+        assert_eq!((pix.width(), pix.height()), (688, 152));
+        pix.save_png(dir.join(format!("{name}.png"))).unwrap();
+    }
 }

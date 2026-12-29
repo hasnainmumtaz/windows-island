@@ -11,7 +11,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/hasnainmumtaz/windows-island/releases/latest">Download for Windows x64</a></strong>
-  &nbsp; · &nbsp; <a href="https://windows-island-site.vercel.app">Website</a>
+  &nbsp; · &nbsp; <a href="https://windowsisland.vercel.app">Website</a>
   &nbsp; · &nbsp; <a href="#quick-start">Quick start</a>
   &nbsp; · &nbsp; <a href="docs/DEVELOPERS.md">Rust SDK</a>
   &nbsp; · &nbsp; <a href="https://github.com/hasnainmumtaz/windows-island/releases">Release notes</a>
@@ -48,6 +48,10 @@ Drag the compact island to move it. Each screen remembers its own position. Open
 | Use only the primary display | Right-click → clear **Show on all displays** |
 
 Right-click the island or the sunset icon in the system tray for settings. By default, a full-screen app hides only the island on that display.
+
+### Winter scene
+
+From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
 
 ### Skydive
 
@@ -100,7 +104,7 @@ The [Rust SDK](docs/DEVELOPERS.md#publish-from-another-rust-project) lets your t
 
 ## Get involved
 
-Building an integration? Start with the [developer guide](https://windows-island-site.vercel.app/developers). For changes to the app, [build it on Windows](CONTRIBUTING.md#build-on-windows) and [open a pull request](CONTRIBUTING.md#make-an-update). Bug reports, test cases and documentation fixes are welcome.
+Building an integration? Start with the [developer guide](https://windowsisland.vercel.app/developers). For changes to the app, [build it on Windows](CONTRIBUTING.md#build-on-windows) and [open a pull request](CONTRIBUTING.md#make-an-update). Bug reports, test cases and documentation fixes are welcome.
 
 [Get support](SUPPORT.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Report a security issue](SECURITY.md) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
 

@@ -266,6 +266,7 @@ fn display_identity(name: &[u16; 32]) -> Option<u128> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
+    pub month: u16,
     pub time: String,
     pub date: String,
     pub short_date: String,
@@ -293,6 +294,7 @@ impl Info {
         let hour = (local.wHour + 11) % 12 + 1;
         let suffix = if local.wHour < 12 { "AM" } else { "PM" };
         Self {
+            month: local.wMonth,
             time: format!("{hour}:{:02} {suffix}", local.wMinute),
             date: format!("{weekday}, {month} {day}"),
             short_date: format!("{weekday} {day}"),
