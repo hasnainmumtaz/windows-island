@@ -294,6 +294,24 @@ mod tests {
         }
     }
     #[test]
+    fn keep_stopwatch_readings_until_the_user_resets() {
+        let mut hub = crate::hub::Hub::default();
+        let mut watch = crate::stopwatch::Stopwatch::default();
+        let now = Instant::now();
+        watch.toggle(now);
+        hub.set_stopwatch(&watch, now);
+        assert!(busy(&hub.board, Phase::Ready, now));
+
+        let stop = now + Duration::from_secs(5);
+        watch.stop(stop);
+        hub.set_stopwatch(&watch, stop);
+        assert!(busy(&hub.board, Phase::Ready, stop + QUIET));
+
+        watch.reset();
+        hub.set_stopwatch(&watch, stop + QUIET);
+        assert!(!busy(&hub.board, Phase::Ready, stop + QUIET));
+    }
+    #[test]
     fn disabling_updates_discards_in_flight_work() {
         let mut u = Updates::new(false);
         let (tx, rx) = mpsc::channel();

@@ -14,7 +14,7 @@ If settings cannot be read safely, the island disables ChatGPT tracking, Skydive
 
 ## When a restart is pending
 
-Close the panel, minimize docked Skydive and leave full-screen mode. Allow active replies, builds and tests to finish. End or reset a paused focus timer. Media and server watchers can continue.
+Close the panel, minimize docked Skydive and leave full-screen mode. Allow active replies, builds and tests to finish. Finish or reset the focus timer. If the stopwatch is visible, note the elapsed time and select **Reset**. The updater waits even after **Stop** so a restart cannot erase the result while you still need it. Media and server watchers can continue.
 
 After ten quiet seconds the updater rechecks the offer, verifies and stages the package, then confirms that GitHub still lists the same release before replacing both executables. New activity defers the restart. Saved preferences survive the restart. Activity history is held in memory and resets. If startup fails, the updater retries transient file locks and verifies both restored files before relaunching. A persistent lock leaves the backup available for manual recovery. On successful recovery, the restored app disables automatic updates. Check the tray for a warning if this preference could not be saved.
 

@@ -9,7 +9,14 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW,
+            DataExchange::COPYDATASTRUCT,
+            LibraryLoader::GetModuleHandleW,
+            Power::{
+                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
+                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+            },
+            SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+            Threading::CreateMutexW,
         },
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -21,6 +28,7 @@ const MIRROR: PCWSTR = w!("WindowsIsland.Rust.Mirror.1");
 const SNOW: PCWSTR = w!("WindowsIsland.Rust.Snow.1");
 pub const RAISE: u32 = WM_APP + 2;
 pub const ACTIVITY: u32 = WM_APP + 3;
+pub const BRIGHTNESS: u32 = WM_APP + 4;
 use island_sdk::{wire, Activity};
 #[derive(Clone, Copy)]
 pub struct Event {
@@ -44,6 +52,49 @@ pub fn accept(enable: bool) {
 }
 pub fn drain() -> Vec<Activity> {
     INBOX.with(|q| q.take())
+}
+
+// The power manager supplies a DWORD percentage, including the current
+// value on registration. Only post the value, never the callback's pointer.
+unsafe extern "system" fn brightness_changed(
+    context: *const std::ffi::c_void,
+    event: u32,
+    data: *const std::ffi::c_void,
+) -> u32 {
+    if event == PBT_POWERSETTINGCHANGE && !data.is_null() {
+        let setting = data.cast::<POWERBROADCAST_SETTING>();
+        if (*setting).PowerSetting == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
+            && (*setting).DataLength == size_of::<u32>() as u32
+        {
+            let percent = std::ptr::addr_of!((*setting).Data)
+                .cast::<u32>()
+                .read_unaligned();
+            let _ = PostMessageW(
+                HWND(context.cast_mut()),
+                BRIGHTNESS,
+                WPARAM(percent as usize),
+                LPARAM(0),
+            );
+        }
+    }
+    0
+}
+
+fn watch_brightness(hwnd: HWND) -> Option<HPOWERNOTIFY> {
+    let mut recipient = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(brightness_changed),
+        Context: hwnd.0,
+    };
+    let mut handle = std::ptr::null_mut();
+    let status = unsafe {
+        PowerSettingRegisterNotification(
+            &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE(std::ptr::from_mut(&mut recipient).cast()),
+            &mut handle,
+        )
+    };
+    status.is_ok().then_some(HPOWERNOTIFY(handle as isize))
 }
 
 // WM_COPYDATA is synchronous. Decode the bounded copy while it is valid,
@@ -89,6 +140,42 @@ mod inbox_tests {
     }
 
     #[test]
+    #[ignore = "requires a display that reports Windows brightness"]
+    fn native_brightness_posts_the_initial_percentage() {
+        // Receive the initial reading on a private message-only window without
+        // changing the user's display or interacting with a running island.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let handle = watch_brightness(hwnd).expect("brightness subscription");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut msg = MSG::default();
+            while !PeekMessageW(&mut msg, hwnd, BRIGHTNESS, BRIGHTNESS, PM_REMOVE).as_bool()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            PowerSettingUnregisterNotification(handle).ok().unwrap();
+            DestroyWindow(hwnd).unwrap();
+            assert_eq!(msg.message, BRIGHTNESS);
+            assert!(msg.wParam.0 <= 100);
+        }
+    }
+
+    #[test]
     fn disabling_discards_pending_events_and_rejects_new_ones() {
         accept(true);
         assert!(enqueue(job(), || true));
@@ -125,6 +212,35 @@ pub fn hand(enabled: bool) {
     }
 }
 
+/// The overlay normally leaves keyboard focus alone. Only an explicit click
+/// on the time asks for keys, and selecting another app always takes priority.
+pub struct EditFocus {
+    owner: HWND,
+    previous: HWND,
+}
+
+impl EditFocus {
+    pub fn begin(owner: HWND) -> Self {
+        unsafe {
+            let previous = GetForegroundWindow();
+            if SetForegroundWindow(owner).as_bool() {
+                let _ = SetFocus(owner);
+            }
+            Self { owner, previous }
+        }
+    }
+}
+
+impl Drop for EditFocus {
+    fn drop(&mut self) {
+        unsafe {
+            if GetForegroundWindow() == self.owner && IsWindow(self.previous).as_bool() {
+                let _ = SetForegroundWindow(self.previous);
+            }
+        }
+    }
+}
+
 // Destroying a secondary display during hot-plug must never quit the app.
 unsafe extern "system" fn mirror_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
@@ -149,6 +265,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return LRESULT(0);
         }
         WM_TIMER
+        | WM_KEYDOWN
+        | WM_KILLFOCUS
         | WM_CLOSE
         | WM_HOTKEY
         | WM_LBUTTONDOWN
@@ -176,7 +294,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             if msg == WM_POWERBROADCAST {
                 return LRESULT(1);
             }
-            if matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE) {
+            if matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_KILLFOCUS) {
                 return DefWindowProcW(hwnd, msg, w, l);
             }
             return LRESULT(0);
@@ -224,6 +342,7 @@ pub struct Window {
     pub height: f32,
     interval: u32,
     dib: Option<Dib>,
+    brightness: Option<HPOWERNOTIFY>,
     lock: Option<HANDLE>,
 }
 
@@ -346,6 +465,7 @@ impl Window {
                 scale: 1.,
                 dib: None,
                 interval: 0,
+                brightness: lock.and_then(|_| watch_brightness(hwnd)),
                 lock,
             })
         }
@@ -442,6 +562,9 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
+            if let Some(handle) = self.brightness {
+                let _ = PowerSettingUnregisterNotification(handle);
+            }
             if self.hotkey {
                 let _ = UnregisterHotKey(self.hwnd, 1);
             }

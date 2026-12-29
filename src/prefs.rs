@@ -28,6 +28,9 @@ pub struct Preferences {
     pub pinned: bool,
     pub hide_fullscreen: bool,
     pub show_volume: bool,
+    pub show_microphone: bool,
+    pub show_brightness: bool,
+    pub focus_ring: bool,
     pub track_chat: bool,
     pub dock_skydive: bool,
     pub track_dev: bool,
@@ -44,6 +47,9 @@ impl Default for Preferences {
             pinned: false,
             hide_fullscreen: true,
             show_volume: true,
+            show_microphone: true,
+            show_brightness: true,
+            focus_ring: true,
             track_chat: true,
             dock_skydive: true,
             track_dev: true,
@@ -190,6 +196,9 @@ impl Preferences {
                 "pinned" => &mut prefs.pinned,
                 "hide_fullscreen" => &mut prefs.hide_fullscreen,
                 "show_volume" => &mut prefs.show_volume,
+                "show_microphone" => &mut prefs.show_microphone,
+                "show_brightness" => &mut prefs.show_brightness,
+                "focus_ring" => &mut prefs.focus_ring,
                 "track_chat" => &mut prefs.track_chat,
                 "dock_skydive" => &mut prefs.dock_skydive,
                 "track_dev" => &mut prefs.track_dev,
@@ -212,6 +221,9 @@ impl Preferences {
             ("pinned", self.pinned),
             ("hide_fullscreen", self.hide_fullscreen),
             ("show_volume", self.show_volume),
+            ("show_microphone", self.show_microphone),
+            ("show_brightness", self.show_brightness),
+            ("focus_ring", self.focus_ring),
             ("track_chat", self.track_chat),
             ("dock_skydive", self.dock_skydive),
             ("track_dev", self.track_dev),
@@ -423,8 +435,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_settings_enable_new_indicators_independently_of_volume() {
+        let old = "show_volume=off\n";
+        let mut prefs = Preferences::parse(old).unwrap();
+        assert!(!prefs.show_volume);
+        assert!(prefs.show_microphone && prefs.show_brightness);
+        prefs.show_microphone = false;
+        let saved = prefs.render(old);
+        assert!(saved.contains("show_microphone=false\n"));
+        assert!(saved.contains("show_brightness=true\n"));
+        assert_eq!(Preferences::parse(&saved).unwrap(), prefs);
+    }
+
+    #[test]
+    fn focus_ring_defaults_on_and_remembers_opt_out() {
+        let old = "show_volume=off\n";
+        let mut prefs = Preferences::parse(old).unwrap();
+        assert!(prefs.focus_ring);
+        prefs.focus_ring = false;
+        let saved = prefs.render(old);
+        assert!(saved.contains("focus_ring=false\n"));
+        assert_eq!(Preferences::parse(&saved).unwrap(), prefs);
+    }
+
+    #[test]
     fn all_switch_combinations_round_trip() {
-        for bits in 0..256 {
+        for bits in 0..2048 {
             let prefs = Preferences {
                 pinned: bits & 1 != 0,
                 hide_fullscreen: bits & 2 != 0,
@@ -434,10 +470,13 @@ mod tests {
                 auto_update: bits & 32 != 0,
                 all_displays: bits & 64 != 0,
                 dock_skydive: bits & 128 != 0,
+                show_microphone: bits & 256 != 0,
+                show_brightness: bits & 512 != 0,
+                focus_ring: bits & 1024 != 0,
                 ..Preferences::default()
             };
             let text = prefs.render("");
-            assert_eq!(text.lines().count(), 9);
+            assert_eq!(text.lines().count(), 12);
             assert_eq!(Preferences::parse(&text).unwrap(), prefs);
             assert_eq!(prefs.render(&text), text);
         }
@@ -612,6 +651,9 @@ mod tests {
             b"auto_update=fal",
             b"track_dev=off\ntrack_chat",
             b"dock_skydive=",
+            b"show_microphone=",
+            b"show_brightness=invalid",
+            b"focus_ring=invalid",
             b"track_chat=false\ntrack_chat=?",
         ] {
             fs::write(&path, bytes).unwrap();

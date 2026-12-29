@@ -4,21 +4,26 @@ mod appicon;
 mod board_ui;
 mod hub;
 mod prefs;
-use hub::{chat_key, Hub, MUSIC, ROWS, TIMER};
+use hub::{chat_key, Hub, MUSIC, ROWS, STOPWATCH, TIMER};
 use island_core::{Key, Kind, State};
 use prefs::{Preferences, SettingsFile};
 mod chat;
 mod desktop;
 mod draw;
+mod duration_edit;
+mod feedback;
+mod focus;
 mod host;
 mod icons;
 mod media;
 mod model;
+mod palette;
 mod presence;
 #[cfg(test)]
 mod screenshots;
 mod skydive;
 mod startup;
+mod stopwatch;
 mod surfaces;
 mod tray;
 mod ui;
@@ -28,9 +33,12 @@ mod winter;
 
 use crate::{
     desktop::{Desktop, Info},
+    duration_edit::{EditAction, Editor},
+    feedback::Feedback,
     host::{Event, Window},
     media::{Command, Media, Track},
     model::*,
+    stopwatch::Stopwatch,
     surfaces::Surface,
     tray::{Action, Tray},
     ui::View,
@@ -250,6 +258,10 @@ struct App {
     panel: usize,
     info: Info,
     focus: Focus,
+    stopwatch: Stopwatch,
+    stopwatch_second: u64,
+    editing: Option<(Editor, host::EditFocus)>,
+    ignore_escape: bool,
     volume: Volume,
     sound: Option<VolumeState>,
     media: Media,
@@ -274,7 +286,7 @@ struct App {
     animate_winter: bool,
     next_dock: Instant,
     collapse: Instant,
-    sound_until: Instant,
+    feedback: Feedback,
     charge_until: Instant,
     dirty: bool,
 }
@@ -295,12 +307,16 @@ impl App {
             follow: skydive::Follow::default(),
             info: Info::read(),
             focus: Focus::default(),
+            stopwatch: Stopwatch::default(),
+            stopwatch_second: 0,
+            editing: None,
+            ignore_escape: false,
             sound: volume.poll(),
             volume,
             media: Media::new(),
             track: None,
             watcher: prefs.track_chat.then(chat::Watcher::start),
-            page: Page::Focus,
+            page: Page::Time,
             open: false,
             prefs,
             settings,
@@ -319,25 +335,36 @@ impl App {
             animate_winter: winter::motion_enabled(),
             next_dock: now,
             collapse: now,
-            sound_until: now,
+            feedback: Feedback::default(),
             charge_until: now,
             dirty: true,
         }
     }
 
+    fn notice(&self, now: Instant) -> Option<Mode> {
+        self.feedback.mode().or_else(|| {
+            (now < self.charge_until && self.info.battery.is_some()).then_some(Mode::Charge)
+        })
+    }
+
     fn mode(&self, now: Instant, panel: bool, logo: bool) -> Mode {
         if panel {
-            Mode::Panel(self.page)
-        } else if self.prefs.show_volume && now < self.sound_until && self.sound.is_some() {
-            Mode::Sound
-        } else if now < self.charge_until && self.info.battery.is_some() {
-            Mode::Charge
-        } else {
-            self.hub.mode(now, logo)
+            return Mode::Panel(self.page);
+        }
+        let mode = self.hub.mode(now, logo);
+        match (mode, self.notice(now)) {
+            (Mode::Clocks { row, activity, .. }, Some(_)) => Mode::Clocks {
+                row,
+                activity,
+                notice: true,
+            },
+            (_, Some(notice)) => notice,
+            (_, None) => mode,
         }
     }
 
     fn show_board(&mut self) {
+        self.editing = None;
         self.visible = true;
         self.open = true;
         self.page = Page::Activities;
@@ -348,29 +375,33 @@ impl App {
     }
 
     fn expand(&mut self) {
-        if !self.hub.board.is_empty()
+        self.editing = None;
+        let mode = self.hub.mode(Instant::now(), true);
+        if !matches!(mode, Mode::Clocks { .. })
             && (self.hub.board.len() > 1
                 || self.hub.visible_chats().next().is_some()
-                || matches!(
-                    self.hub.mode(Instant::now(), true),
-                    Mode::Work | Mode::Group(_)
-                ))
+                || matches!(mode, Mode::Work | Mode::Group(_)))
         {
             self.show_board();
             return;
         }
+        if mode == Mode::Music && !self.stopwatch.is_visible() && self.focus.phase == Phase::Ready {
+            self.open_page(Page::Media);
+        } else {
+            self.open_page(Page::Time);
+        }
+    }
+
+    fn open_page(&mut self, page: Page) {
         self.visible = true;
         self.open = true;
-        self.page = if self.focus.phase == Phase::Ready && self.track.is_some() {
-            Page::Media
-        } else {
-            Page::Focus
-        };
+        self.page = page;
         self.collapse = Instant::now() + ms(4400);
         self.dirty = true;
     }
 
     fn close(&mut self) {
+        self.editing = None;
         self.open = false;
         self.dirty = true;
         if self.dragging {
@@ -416,6 +447,15 @@ impl App {
             }
             Action::SetWinter(setting) => self.prefs.winter = setting,
             Action::ToggleVolume => self.prefs.show_volume = !self.prefs.show_volume,
+            Action::ToggleMicrophone => {
+                self.prefs.show_microphone = !self.prefs.show_microphone;
+                if self.prefs.show_microphone {
+                    // Discard any change made while the indicator was off.
+                    self.volume.poll_microphone_change();
+                }
+            }
+            Action::ToggleBrightness => self.prefs.show_brightness = !self.prefs.show_brightness,
+            Action::ToggleFocusRing => self.prefs.focus_ring = !self.prefs.focus_ring,
             Action::ShowActivities => self.show_board(),
             Action::ToggleDev => {
                 self.prefs.track_dev = !self.prefs.track_dev;
@@ -443,8 +483,14 @@ impl App {
 
     fn changed_volume(&mut self, sound: Option<VolumeState>) {
         if self.sound != sound {
-            if sound.is_some() && self.sound.is_some() && !self.open && self.visible {
-                self.sound_until = Instant::now() + ms(1550);
+            if sound.is_none() {
+                self.feedback.clear_sound();
+            } else if sound.is_some()
+                && self.sound.is_some()
+                && !self.open
+                && self.prefs.show_volume
+            {
+                self.feedback.show(Mode::Sound, Instant::now());
             }
             self.sound = sound;
             self.dirty = true;
@@ -474,6 +520,14 @@ impl App {
                 }
                 return if panel { Button::Close } else { Button::Expand };
             }
+            if let Mode::Clocks { row, .. } = mode {
+                return row.hit(
+                    screen.window.width,
+                    self.stopwatch.phase(),
+                    x,
+                    y - dock.height,
+                );
+            }
             let px = screen.panel_x(x);
             if !panel || !(0.0..mode.size().0).contains(&px) {
                 return Button::None;
@@ -483,14 +537,17 @@ impl App {
             (x, y)
         };
         if panel
-            && matches!(self.page, Page::Focus | Page::Media)
+            && matches!(self.page, Page::Time | Page::Media)
             && self.hub.visible_chats().next().is_some()
             && y < 47.
             && (10.0..209.0).contains(&x)
         {
             return Button::ShowChat;
         }
-        let b = button(mode, self.focus.phase, x, y);
+        if panel && self.editing.is_some() && (47.0..139.0).contains(&y) {
+            return duration_edit::hit(x, y);
+        }
+        let b = button(mode, self.focus.phase, self.stopwatch.phase(), x, y);
         if b == Button::Acknowledge && self.hub.detail().map(Displayed::from) != self.display_detail
         {
             return Button::None;
@@ -541,6 +598,8 @@ impl App {
     fn dismiss(&mut self, key: Key) {
         if key == TIMER {
             self.focus.reset();
+        } else if key == STOPWATCH {
+            self.stopwatch.reset();
         }
         self.hub.board.remove(&key);
         if self.page == Page::Detail {
@@ -550,7 +609,7 @@ impl App {
 
     fn choose(&mut self, key: Key) {
         match key {
-            TIMER => self.page = Page::Focus,
+            TIMER | STOPWATCH => self.page = Page::Time,
             MUSIC => self.page = Page::Media,
             Key::Instance("chat", id) => {
                 let target = self.hub.visible_chats().find(|s| s.id == id);
@@ -570,13 +629,61 @@ impl App {
         }
     }
 
+    fn edit_time(&mut self, action: EditAction) {
+        let Some((editor, _)) = &mut self.editing else {
+            return;
+        };
+        match action {
+            EditAction::Save => {
+                let Some(seconds) = editor.seconds() else {
+                    return;
+                };
+                if seconds != self.focus.seconds() {
+                    self.focus.set_duration(seconds);
+                }
+                self.editing = None;
+            }
+            EditAction::Cancel => self.editing = None,
+            other => editor.apply(other),
+        }
+        self.collapse = Instant::now() + ms(4400);
+        self.dirty = true;
+    }
+
+    fn focus_changed(&mut self, now: Instant, finished: bool) {
+        self.hub.set_timer(&self.focus, now);
+        self.dirty = true;
+        if finished && self.prefs.focus_ring {
+            // One system reminder per completion, independent of the number
+            // of displays. Windows owns the sound, volume and mute settings.
+            use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_SYSTEM};
+            unsafe {
+                let _ = PlaySoundW(
+                    w!("Notification.Reminder"),
+                    None,
+                    SND_ALIAS | SND_ASYNC | SND_SYSTEM,
+                );
+            }
+        }
+    }
+
     fn press(&mut self, win: &Window, b: Button, x: f32) {
         self.dirty = true;
+        if matches!(b, Button::MediaPage | Button::ShowChat) {
+            self.editing = None;
+        }
         match b {
             Button::Expand => self.expand(),
             Button::Activities => self.show_board(),
-            Button::MediaPage => self.page = Page::Media,
-            Button::FocusPage => self.page = Page::Focus,
+            Button::MediaPage => self.open_page(Page::Media),
+            Button::TimePage => self.open_page(Page::Time),
+            Button::EditTime => {
+                self.editing = Some((
+                    Editor::new(self.focus.seconds()),
+                    host::EditFocus::begin(win.hwnd),
+                ));
+            }
+            Button::Edit(action) => self.edit_time(action),
             Button::DetailBack => self.page = Page::Activities,
             Button::Clear => {
                 if self.focus.phase == Phase::Done {
@@ -629,19 +736,29 @@ impl App {
             }
             Button::Close => self.close(),
             Button::Pin => self.action(Action::TogglePin),
-            Button::Switch => {
-                self.page = if self.page == Page::Media {
-                    Page::Focus
-                } else {
-                    Page::Media
-                }
-            }
             Button::Earlier => self.focus.adjust(-5),
             Button::Later => self
                 .focus
                 .adjust(if self.focus.seconds() == 60 { 4 } else { 5 }),
-            Button::Reset => self.focus.reset(),
-            Button::TimerPlay => self.focus.toggle(Instant::now()),
+            Button::Reset | Button::TimerPlay => {
+                let now = Instant::now();
+                let finished = if b == Button::Reset {
+                    self.focus.reset();
+                    false
+                } else {
+                    self.focus.toggle(now)
+                };
+                self.focus_changed(now, finished);
+            }
+            Button::WatchToggle | Button::WatchStop | Button::WatchReset => {
+                let now = Instant::now();
+                match b {
+                    Button::WatchToggle => self.stopwatch.toggle(now),
+                    Button::WatchStop => self.stopwatch.stop(now),
+                    _ => self.stopwatch.reset(),
+                }
+                self.hub.set_stopwatch(&self.stopwatch, now);
+            }
             Button::Prev => self.media.send(Command::Previous),
             Button::Play => self.media.send(Command::Toggle),
             Button::Next => self.media.send(Command::Next),
@@ -657,9 +774,6 @@ impl App {
                 self.move_slider(x);
             }
             Button::None => {}
-        }
-        if matches!(b, Button::Reset | Button::TimerPlay) {
-            self.hub.set_timer(&self.focus, Instant::now());
         }
     }
 
@@ -722,6 +836,18 @@ impl App {
         let x = e.l.0 as i16 as f32 / win.scale;
         let y = (e.l.0 >> 16) as i16 as f32 / win.scale;
         match e.msg {
+            WM_KEYDOWN if here && self.editing.is_some() => {
+                if unsafe {
+                    GetKeyState(VK_CONTROL.0.into()) < 0 || GetKeyState(VK_MENU.0.into()) < 0
+                } {
+                    return None;
+                }
+                if let Some(action) = Editor::key(e.w.0 as u32) {
+                    self.ignore_escape = action == EditAction::Cancel;
+                    self.edit_time(action);
+                }
+            }
+            WM_KILLFOCUS if here && self.editing.is_some() => self.edit_time(EditAction::Cancel),
             WM_CLOSE => return Some(Action::Exit),
             WM_HOTKEY => return Some(Action::TogglePanel),
             host::RAISE => {
@@ -737,6 +863,17 @@ impl App {
                     }
                 }
             }
+            host::BRIGHTNESS if index == 0 => {
+                if let Some(percent) = self
+                    .feedback
+                    .brightness_change(e.w.0)
+                    .filter(|_| self.prefs.show_brightness)
+                {
+                    self.feedback
+                        .show(Mode::Brightness(percent), Instant::now());
+                    self.dirty = true;
+                }
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
                 if e.msg == WM_SETTINGCHANGE {
                     self.animate_winter = winter::motion_enabled();
@@ -748,7 +885,7 @@ impl App {
             WM_RBUTTONUP => return Some(Action::Menu),
             WM_LBUTTONDOWN => {
                 let b = self.hit(index, screen, x, y);
-                if matches!(b, Button::Expand | Button::Activities) {
+                if matches!(b, Button::Expand | Button::Activities | Button::TimePage) {
                     if self.open && !here {
                         self.close();
                     }
@@ -796,6 +933,10 @@ impl App {
                 }
             }
             WM_CAPTURECHANGED if here => self.dragging = false,
+            WM_MOUSEWHEEL if here && self.editing.is_some() => {
+                let delta = (e.w.0 >> 16) as i16;
+                self.edit_time(EditAction::Arrow(i32::from(delta.signum())));
+            }
             WM_MOUSEWHEEL if here && matches!(self.page, Page::Activities | Page::Detail) => {
                 if self.page == Page::Activities {
                     let d = (e.w.0 >> 16) as i16;
@@ -883,6 +1024,12 @@ impl App {
             }
             let sound = self.volume.poll();
             self.changed_volume(sound);
+            if self.prefs.show_microphone {
+                if let Some(muted) = self.volume.poll_microphone_change() {
+                    self.feedback.show(Mode::Microphone { muted }, now);
+                    self.dirty = true;
+                }
+            }
             let track = self.media.current();
             let changed = match (&self.track, &track) {
                 (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
@@ -916,11 +1063,14 @@ impl App {
                     120
                 });
         }
+        let second = self.stopwatch.elapsed(now).as_secs();
+        if self.stopwatch_second != second {
+            self.stopwatch_second = second;
+            self.dirty = true;
+        }
         let before = self.focus.seconds();
         if self.focus.tick(now) {
-            self.hub.set_timer(&self.focus, now);
-            self.dirty = true;
-            // A visual completion state persists until acknowledged.
+            self.focus_changed(now, true);
         }
         if self.focus.seconds() != before {
             self.dirty = true;
@@ -930,10 +1080,13 @@ impl App {
     fn update(&mut self, screens: &mut Vec<Surface>) -> Result<()> {
         let now = Instant::now();
         self.poll(now, screens);
+        self.dirty |= self
+            .feedback
+            .dismiss_if_needed(now, self.visible, &self.prefs);
         self.poll_grab(screens, now);
         self.dirty |= self.hub.normalize(now);
         // Expiring a spotlight can switch jobs without changing the pill size or mode.
-        let lead = self.hub.board.lead(now).map(|e| &e.key);
+        let lead = self.hub.activity_lead(now).map(|e| &e.key);
         if self.rendered_lead.as_ref() != lead {
             self.rendered_lead = lead.cloned();
             self.dirty = true;
@@ -946,13 +1099,19 @@ impl App {
             let owner = &screens[self.panel];
             let (x, y) = owner.window.cursor();
             let inside = owner.window.contains(x, y);
-            if inside || self.dragging {
+            if inside || self.dragging || self.editing.is_some() {
                 self.collapse = now + ms(1350);
             }
             let escape = unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) } < 0;
+            if !escape {
+                self.ignore_escape = false;
+            } else if self.editing.is_some() {
+                self.ignore_escape = true;
+                self.edit_time(EditAction::Cancel);
+            }
             if !self.visible
                 || owner.fullscreen
-                || escape
+                || (escape && !self.ignore_escape)
                 || (!self.prefs.pinned && !inside && !self.dragging && now >= self.collapse)
             {
                 self.close();
@@ -1001,11 +1160,17 @@ impl App {
         if screen.window.contains(x, y) {
             host::hand(hover != Button::None);
         }
-        let wave = (matches!(mode, Mode::Music | Mode::Group(Glance::Music))
+        let activity = if matches!(mode, Mode::Clocks { activity: true, .. }) {
+            self.hub.activity_mode(now, screen.chat_icon.is_some())
+        } else {
+            mode
+        };
+        let wave = (matches!(activity, Mode::Music | Mode::Group(Glance::Music))
             && self.track.as_ref().is_some_and(|s| s.playing))
-            || matches!(mode,Mode::Chat(b)|Mode::Group(Glance::Chat(b)) if b.active>0)
+            || matches!(activity,Mode::Chat(b)|Mode::Group(Glance::Chat(b)) if b.active>0)
+            || (panel && self.page == Page::Time && self.stopwatch.phase() == Phase::Running)
             || (panel
-                && matches!(self.page, Page::Focus | Page::Media)
+                && matches!(self.page, Page::Time | Page::Media)
                 && self
                     .hub
                     .visible_chats()
@@ -1044,15 +1209,27 @@ impl App {
                 track: self.track.as_deref(),
                 chat_icon: screen.chat_icon.as_ref(),
                 focus: &self.focus,
+                stopwatch: &self.stopwatch,
+                editor: self.editing.as_ref().map(|(editor, _)| editor),
                 sound: self.sound,
+                feedback: if panel {
+                    self.feedback.mode().filter(|mode| *mode != Mode::Sound)
+                } else {
+                    self.notice(now)
+                },
                 pin: self.prefs.pinned,
                 hover,
                 elapsed: now.saturating_duration_since(self.started).as_secs_f32(),
                 winter: winter.then(|| {
                     // Activity snow samples existing waveform, shimmer or focus
                     // clock updates and never schedules a frame of its own.
-                    let running_timer = matches!(mode, Mode::Timer | Mode::Group(Glance::Timer))
-                        && self.focus.phase == Phase::Running;
+                    let running_timer = matches!(
+                        mode,
+                        Mode::Clocks {
+                            row: Clocks::Focus,
+                            ..
+                        }
+                    ) && self.focus.phase == Phase::Running;
                     screen.winter.frame(
                         now,
                         self.started,

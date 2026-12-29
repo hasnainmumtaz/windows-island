@@ -127,7 +127,11 @@ impl Surface {
     fn panel(self) -> Option<(i32, i32)> {
         let r = rect(self.hwnd);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        (w == self.px(372.) && (h == self.px(194.) || h == self.px(294.))).then_some((w, h))
+        (w == self.px(372.)
+            && [194., 282., 294.]
+                .iter()
+                .any(|&height| h == self.px(height)))
+        .then_some((w, h))
     }
     fn click(self, x: f32, y: f32) {
         assert!(belongs_to(self.hwnd, self.pid));
@@ -164,7 +168,7 @@ fn native_window_lifecycle() {
         let binary = temp.path().join("windows-island.exe");
         std::fs::copy(&exe, &binary).unwrap();
         std::fs::write(temp.path().join("island-settings.ini"),
-            "dock_skydive=false\ntrack_chat=false\nall_displays=true\nshow_volume=false\nhide_fullscreen=false\n").unwrap();
+            "dock_skydive=false\ntrack_chat=false\nall_displays=true\nshow_volume=false\nshow_microphone=false\nshow_brightness=false\nhide_fullscreen=false\n").unwrap();
         let exe = binary;
         let mut app = Process(Command::new(&exe).spawn().unwrap());
         let hwnd = wait(|| locate().filter(|h| IsWindowVisible(*h).as_bool()));
