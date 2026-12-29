@@ -49,7 +49,27 @@ Drag the compact island to move it. Each screen remembers its own position. Open
 
 Right-click the island or the sunset icon in the system tray for settings. By default, a full-screen app hides only the island on that display.
 
+### Focus timer and stopwatch
+
+Open **Time** to see **Focus** and **Stopwatch** together. Click the countdown to edit minutes and seconds. Type a duration such as `18:30`, use Tab to move between fields, or click the arrows. Press Enter or select the checkmark to save. Esc cancels an edit.
+
+![The Time panel and compact island showing a countdown, stopwatch, build progress, muted microphone and 75% brightness](docs/images/timers.png)
+
+The countdown accepts one second through two hours. Pause it to edit the time remaining. Reset returns to the last duration you set. At zero, the island plays your Windows reminder sound once. To keep the visual alert silent, right-click the island and clear **Ring when focus ends**.
+
+Press play beside **Stopwatch** to start. Both clocks can run together and stay on the compact island above your current activity. Use the play or pause button beside the elapsed time to resume or pause. The square stops the stopwatch and leaves the final time on the island. Press play to continue from that time or the circular arrow to reset and remove it. Click either clock to open **Time**, or the activity below to see **Activities**.
+
+### Microphone and brightness
+
+Mute or unmute the default Windows microphone to see **Mic muted** or **Mic unmuted**. Adjust brightness with your keyboard or the Windows slider to see the new percentage. Changes that overlap appear together. Look below any active clocks on the compact island or in the header of the open panel.
+
+![Compact island showing a muted microphone, an unmuted microphone and screen brightness at 75%](docs/images/feedback.png)
+
+Both indicators are on by default. Right-click the island to turn off **Show microphone mute changes** or **Show brightness changes** independently. The island reads the system mute flag without recording audio. App-only mute buttons and monitor controls that don't tell Windows about a change won't trigger an indicator.
+
 ### Winter scene
+
+<img src="docs/images/winter-full.png" width="344" alt="Winter clock with the snowman and a green charging battery">
 
 From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. A few snowflakes also appear along the edges of compact media, ChatGPT and focus views. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
 

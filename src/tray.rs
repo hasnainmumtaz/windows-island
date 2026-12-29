@@ -23,6 +23,9 @@ pub enum Action {
     ToggleDisplays,
     ResetPositions,
     ToggleVolume,
+    ToggleMicrophone,
+    ToggleBrightness,
+    ToggleFocusRing,
     SetWinter(Winter),
     ToggleChat,
     ToggleSkydive,
@@ -193,6 +196,21 @@ impl Tray {
                 Action::ToggleVolume,
                 check(prefs.show_volume),
                 w!("Show &volume changes"),
+            ),
+            (
+                Action::ToggleMicrophone,
+                check(prefs.show_microphone),
+                w!("Show micr&ophone mute changes"),
+            ),
+            (
+                Action::ToggleBrightness,
+                check(prefs.show_brightness),
+                w!("Show &brightness changes"),
+            ),
+            (
+                Action::ToggleFocusRing,
+                check(prefs.focus_ring),
+                w!("Ring when focus e&nds"),
             ),
             (Action::Menu, MF_POPUP, w!("Winter scene")),
             (

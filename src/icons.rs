@@ -1,17 +1,12 @@
 use crate::draw::{round_path, Canvas};
+use crate::palette::*;
 use std::f32::consts::{PI, TAU};
 use tiny_skia::PathBuilder;
-
-pub const WHITE: u32 = 0xfaf9f7;
-pub const LIGHT: u32 = 0xb9b9c1;
-pub const ACCENT: u32 = 0xffab55;
-pub const INK: u32 = 0x241608;
 
 impl Canvas<'_> {
     // The horizon motif is shared by the executable, idle capsule, and timer.
     pub fn sun(&mut self, x: f32, y: f32, r: f32, bg: u32) {
-        let path = PathBuilder::from_circle(x, y, r).unwrap();
-        self.gradient(&path, (x, y - r), (x, y + r), 0xffdb75, 0xff543d);
+        self.dot(x, y, r, ACCENT);
         for (h, t) in [(0.08, 0.10), (0.40, 0.14), (0.72, 0.18)] {
             self.rect(x - r - 0.5, y + r * h, r * 2. + 1., r * t, 0., bg);
         }
@@ -24,6 +19,12 @@ impl Canvas<'_> {
             1.45,
             c,
         );
+    }
+    pub fn stopwatch(&mut self, x: f32, y: f32, tint: u32) {
+        self.ring(x, y + 1., 7., 1.5, tint);
+        self.line(&[(x - 2., y - 9.), (x + 2., y - 9.)], 1.7, tint);
+        self.line(&[(x + 5., y - 4.), (x + 6.5, y - 5.5)], 1.5, tint);
+        self.line(&[(x, y + 1.), (x + 2.4, y - 2.5)], 1.5, tint);
     }
     pub fn note(&mut self, x: f32, y: f32, s: f32, c: u32) {
         self.line(
@@ -104,6 +105,26 @@ impl Canvas<'_> {
             }
         }
     }
+    pub fn microphone(&mut self, x: f32, y: f32, muted: bool) {
+        let color = if muted { LIGHT } else { WHITE };
+        self.rect(x - 3.4, y - 9., 6.8, 11.5, 3.4, color);
+        self.arc(x, y - 1., 6.4, 0., PI, 1.6, color);
+        self.line(&[(x, y + 5.4), (x, y + 9.)], 1.6, color);
+        self.line(&[(x - 3., y + 9.), (x + 3., y + 9.)], 1.6, color);
+        if muted {
+            let slash = [(x - 8., y - 8.), (x + 8., y + 8.)];
+            self.line(&slash, 4.2, INK);
+            self.line(&slash, 1.8, WHITE);
+        }
+    }
+    pub fn brightness(&mut self, x: f32, y: f32) {
+        self.dot(x, y, 4.6, WHITE);
+        for i in 0..8 {
+            let (dy, dx) = (TAU * i as f32 / 8.).sin_cos();
+            let ray = |r: f32| (x + dx * r, y + dy * r);
+            self.line(&[ray(7.), ray(9.4)], 1.6, WHITE);
+        }
+    }
     pub fn pin(&mut self, x: f32, y: f32, c: u32) {
         let t = |a: f32, b: f32| (x + 0.79 * a - 0.61 * b, y + 0.61 * a + 0.79 * b);
         self.line(&[t(-4., -7.), t(4., -7.)], 1.65, c);
@@ -125,14 +146,14 @@ impl Canvas<'_> {
     }
     pub fn battery(&mut self, x: f32, y: f32, level: u8, plugged: bool) {
         let c = if plugged {
-            0x79eab2
+            CHARGING
         } else if level < 20 {
-            0xff775f
+            ALERT
         } else {
             WHITE
         };
-        self.stroke(&round_path(x - 10., y - 5., 19., 10., 2.6), 1.1, 0x93939b);
-        self.rect(x + 10.5, y - 1.8, 1.6, 3.6, 0.8, 0xaba9ab);
+        self.stroke(&round_path(x - 10., y - 5., 19., 10., 2.6), 1.1, DIM);
+        self.rect(x + 10.5, y - 1.8, 1.6, 3.6, 0.8, DIM);
         self.rect(x - 8.5, y - 3.5, 16. * level as f32 / 100., 7., 1.4, c);
         if plugged {
             self.polygon(
@@ -144,7 +165,7 @@ impl Canvas<'_> {
                     (x + 2.8, y - 0.9),
                     (x + 0.25, y - 0.9),
                 ],
-                0x173a2a,
+                if level < 50 { CHARGING } else { 0x173a2a },
             )
         }
     }
@@ -157,11 +178,18 @@ impl Canvas<'_> {
             } else {
                 [5., 10., 15., 8., 5.][i]
             };
-            self.rect(x - 10. + u * 4.5, y - h / 2., 2.6, h, 1.3, ACCENT);
+            self.rect(
+                x - 10. + u * 4.5,
+                y - h / 2.,
+                2.6,
+                h,
+                1.3,
+                if playing { WHITE } else { LIGHT },
+            );
         }
     }
     pub fn dial(&mut self, x: f32, y: f32, r: f32, f: f32) {
-        self.ring(x, y, r, 2.8, 0x3d3430);
+        self.ring(x, y, r, 2.8, TRACK);
         if f >= 0.999 {
             self.ring(x, y, r, 2.8, ACCENT)
         } else if f > 0.001 {
@@ -178,9 +206,9 @@ impl Canvas<'_> {
                     (x + a.cos() * inner, y + a.sin() * inner),
                 ],
                 if big { 1.25 } else { 0.8 },
-                if big { 0xd9a46b } else { 0x705541 },
+                if big { LIGHT } else { DISABLED },
             );
         }
-        self.sun(x, y, 12.5, 0x141312);
+        self.sun(x, y, 12.5, INK);
     }
 }
