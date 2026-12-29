@@ -11,6 +11,8 @@ use std::time::Instant;
 use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
 
 pub struct Surface {
+    // Drop the owned strip before its owner when a display is removed.
+    pub drift: crate::winter::Drift,
     pub window: Window,
     pub desk: Desktop,
     pub dock: Option<crate::skydive::Dock>,
@@ -26,6 +28,7 @@ pub struct Surface {
 impl Surface {
     pub fn new(window: Window, desk: Desktop) -> Self {
         Self {
+            drift: crate::winter::Drift::default(),
             window,
             desk,
             dock: None,

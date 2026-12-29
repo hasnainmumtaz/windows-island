@@ -71,7 +71,11 @@ Both indicators are on by default. Right-click the island to turn off **Show mic
 
 <img src="docs/images/winter-full.png" width="344" alt="Winter clock with the snowman and a green charging battery">
 
-From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. A few snowflakes also appear along the edges of compact media, ChatGPT and focus views. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
+From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. Over 45 seconds, small patches of snow join into a ridge along the top of each island. The snow follows the island when you drag it or switch activities. It pauses while the island is hidden or attached to Skydive.
+
+![Snow building up on the clock after 0, 5, 20 and 45 seconds, from left to right.](docs/images/snow-drift.png)
+
+Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning the scene off clears the snow. With **Animation effects** off in Windows, the snow is already settled and the scene stays still.
 
 ### Skydive
 
