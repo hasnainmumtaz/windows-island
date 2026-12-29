@@ -31,11 +31,13 @@ pub(super) struct Package {
     pub digest: String,
 }
 
-struct Asset {
-    version: Version,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Asset {
+    pub version: Version,
     id: u64,
     size: u64,
     digest: String,
+    signature_id: u64,
 }
 
 // No executable search in the working directory, user PATH or release archive.
@@ -134,6 +136,23 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
     }
 
     let name = format!("Windows-Island-v{version}-windows-x64.zip");
+    let signatures = format!("{name}.sig");
+    let mut matches = release["assets"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(|a| a["name"].as_str() == Some(&signatures));
+    let signature = matches.next().ok_or("Missing release signature")?;
+    if matches.next().is_some()
+        || signature["state"] != "uploaded"
+        || signature["size"] != super::signature::SIZE
+    {
+        return Err(INVALID);
+    }
+    let signature_id = signature["id"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .ok_or(INVALID)?;
     let mut entries = release["assets"]
         .as_array()
         .ok_or(INVALID)?
@@ -154,7 +173,11 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or(INVALID)?
         .to_ascii_lowercase();
+    if id == signature_id {
+        return Err(INVALID);
+    }
     Ok(Some(Asset {
+        signature_id,
         version,
         id,
         size,
@@ -162,7 +185,7 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
     }))
 }
 
-pub(super) fn fetch(current: Version) -> Result<Option<Package>, &'static str> {
+pub(super) fn latest(current: Version) -> Result<Option<Asset>, &'static str> {
     let dir = cli_dir()?;
     let json = |suffix: &str| -> Result<Value, &'static str> {
         let data = api(&dir, &format!("repos/{REPO}{suffix}"), None)?;
@@ -171,17 +194,27 @@ pub(super) fn fetch(current: Version) -> Result<Option<Package>, &'static str> {
     if !trusted_repo(&json("")?) {
         return Err("Unexpected GitHub repository");
     }
-    let Some(asset) = select(&json("/releases/latest")?, current)? else {
-        return Ok(None);
-    };
+    select(&json("/releases/latest")?, current)
+}
+
+pub(super) fn download(asset: &Asset) -> Result<Package, &'static str> {
+    let dir = cli_dir()?;
     // Never use a publisher-supplied download URL or any tag as an argument.
+    let signed = format!("repos/{REPO}/releases/assets/{}", asset.signature_id);
+    let signature = api(&dir, &signed, Some(super::signature::SIZE))?;
+    super::signature::verify(asset.version, &asset.digest, &signature)?;
     let endpoint = format!("repos/{REPO}/releases/assets/{}", asset.id);
     let bytes = api(&dir, &endpoint, Some(asset.size))?;
-    Ok(Some(Package {
+    Ok(Package {
         version: asset.version,
         bytes,
-        digest: asset.digest,
-    }))
+        digest: asset.digest.clone(),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn fetch(current: Version) -> Result<Option<Package>, &'static str> {
+    latest(current)?.as_ref().map(download).transpose()
 }
 
 #[cfg(test)]
@@ -198,8 +231,61 @@ mod tests {
                 "name": "Windows-Island-v0.3.10-windows-x64.zip",
                 "id": 42, "size": 300, "state": "uploaded",
                 "digest": format!("sha256:{}", "ba".repeat(32))
+            },{
+                "name": "Windows-Island-v0.3.10-windows-x64.zip.sig",
+                "id": 41, "size": 64, "state": "uploaded"
             }]
         })
+    }
+
+    #[test]
+    fn changed_release_while_busy_never_downloads_stale_bytes() {
+        use super::super::{prepare, Candidate};
+        let asset = select(&release(), OLD).unwrap().unwrap();
+        let refresh = |new: Option<Asset>| {
+            prepare(PathBuf::new(), asset.clone(), || Ok(new.clone())).unwrap()
+        };
+        assert!(refresh(None).is_none());
+        for replacement in [
+            Asset {
+                version: Version(0, 3, 11),
+                ..asset.clone()
+            },
+            Asset {
+                signature_id: 75,
+                ..asset.clone()
+            },
+            Asset {
+                id: 43,
+                ..asset.clone()
+            },
+            Asset {
+                size: 301,
+                ..asset.clone()
+            },
+            Asset {
+                digest: "ab".repeat(32),
+                ..asset.clone()
+            },
+        ] {
+            assert!(
+                matches!(refresh(Some(replacement.clone())), Some(Candidate::Offered(a)) if a == replacement)
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_offer_expires_during_activity() {
+        use super::super::{Board, Phase, Updates};
+        let mut updates = Updates::new(false);
+        updates.ready = select(&release(), OLD).unwrap();
+        updates.next = Instant::now();
+        updates.quiet_since = Some(Instant::now());
+        assert!(updates
+            .tick(false, true, Phase::Ready, &Board::new())
+            .is_none());
+        assert!(updates.ready.is_none() && updates.quiet_since.is_none());
+        assert!(updates.status().contains("expired"));
     }
 
     #[test]
@@ -214,6 +300,28 @@ mod tests {
             let mut changed = repo.clone();
             changed[field] = value;
             assert!(!trusted_repo(&changed));
+        }
+    }
+
+    #[test]
+    fn requires_one_distinct_signature_for_the_exact_archive() {
+        let mut unsigned = release();
+        let signature = unsigned["assets"].as_array_mut().unwrap().pop().unwrap();
+        assert!(select(&unsigned, OLD).is_err());
+        let mut duplicate = release();
+        duplicate["assets"].as_array_mut().unwrap().push(signature);
+        assert!(select(&duplicate, OLD).is_err());
+        for (key, value) in [
+            ("id", json!(0)),
+            ("id", json!(42)),
+            ("name", json!("other.zip.sig")),
+            ("size", json!(63)),
+            ("size", json!(65)),
+            ("state", json!("open")),
+        ] {
+            let mut changed = release();
+            changed["assets"][1][key] = value;
+            assert!(select(&changed, OLD).is_err(), "{key}");
         }
     }
 

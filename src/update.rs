@@ -2,6 +2,7 @@
 mod archive;
 mod github;
 mod install;
+mod signature;
 use crate::model::Phase;
 use install::Installed;
 use island_core::{Board, Key, Kind, State};
@@ -38,21 +39,48 @@ impl fmt::Display for Version {
     }
 }
 
-struct Download {
-    version: Version,
-    binaries: archive::Binaries,
+// While work is active keep only release metadata. A worker can stage a candidate
+// but only the UI thread can authorize the final swap.
+enum Candidate {
+    Offered(github::Asset),
+    Verified {
+        asset: github::Asset,
+        checked: Instant,
+        staged: install::Staged,
+        binaries: archive::Binaries,
+    },
 }
-type Check = Result<Option<Download>, &'static str>;
-fn check() -> Check {
+type Check = Result<Option<Candidate>, &'static str>;
+fn latest() -> Result<Option<github::Asset>, &'static str> {
     let current = env!("CARGO_PKG_VERSION")
         .parse()
         .map_err(|_| "Invalid local version")?;
-    let Some(pkg) = github::fetch(current)? else {
-        return Ok(None);
-    };
-    Ok(Some(Download {
-        version: pkg.version,
-        binaries: archive::verify(&pkg)?,
+    github::latest(current)
+}
+
+fn prepare(
+    root: PathBuf,
+    asset: github::Asset,
+    mut refresh: impl FnMut() -> Result<Option<github::Asset>, &'static str>,
+) -> Check {
+    let current = refresh()?;
+    if current.as_ref() != Some(&asset) {
+        return Ok(current.map(Candidate::Offered));
+    }
+    let pkg = github::download(&asset)?;
+    let binaries = archive::verify(&pkg)?;
+    let staged = install::stage(&root, pkg.version, &binaries)?;
+    // Recheck the private repo, asset id, stable version, digest and length
+    // after all slow downloads and writes. A replacement starts over.
+    let current = refresh()?;
+    if current.as_ref() != Some(&asset) {
+        return Ok(current.map(Candidate::Offered));
+    }
+    Ok(Some(Candidate::Verified {
+        asset,
+        checked: Instant::now(),
+        staged,
+        binaries,
     }))
 }
 
@@ -60,7 +88,7 @@ pub(crate) struct Updates {
     root: Option<PathBuf>,
     next: Instant,
     checking: Option<Receiver<Check>>,
-    ready: Option<Download>,
+    ready: Option<github::Asset>,
     quiet_since: Option<Instant>,
     manual: bool,
     status: String,
@@ -120,7 +148,7 @@ impl Updates {
         if enabled {
             self.start(true);
         } else {
-            // A worker owns no filesystem state and cannot install on its own.
+            // A dropped receiver discards the temporary stage without installing.
             self.checking = None;
             self.ready = None;
             self.quiet_since = None;
@@ -143,11 +171,14 @@ impl Updates {
         self.manual = manual;
         self.next = Instant::now() + INTERVAL;
         self.status = "Checking for updates…".into();
+        self.spawn(|| Ok(latest()?.map(Candidate::Offered)));
+    }
+    fn spawn(&mut self, task: impl FnOnce() -> Check + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         if thread::Builder::new()
             .name("island-updates".into())
             .spawn(move || {
-                let _ = tx.send(check());
+                let _ = tx.send(task());
             })
             .is_ok()
         {
@@ -164,8 +195,19 @@ impl Updates {
         board: &Board,
     ) -> Option<Installed> {
         let now = Instant::now();
-        if auto && now >= self.next && self.can_check() {
-            self.start(false);
+
+        let blocked = open || busy(board, phase, now);
+        if blocked {
+            self.quiet_since = None;
+        }
+        if now >= self.next && self.checking.is_none() {
+            if self.ready.take().is_some() {
+                self.quiet_since = None;
+                self.report("Pending update expired. Check again.");
+            }
+            if auto {
+                self.start(false);
+            }
         }
         if let Some(rx) = &self.checking {
             let result = match rx.try_recv() {
@@ -175,37 +217,39 @@ impl Updates {
             };
             self.checking = None;
             self.next = now + INTERVAL;
+            let quiet = self.quiet_since.take().is_some();
             match result {
                 Err(error) => self.report(error),
                 Ok(None) => self.report("Up to date"),
-                Ok(Some(download)) => {
-                    self.report(format!("v{} ready. Restarts when idle", download.version));
-                    self.ready = Some(download);
+                Ok(Some(Candidate::Verified {
+                    checked,
+                    staged,
+                    binaries,
+                    ..
+                })) if quiet && now.saturating_duration_since(checked) < Duration::from_secs(5) => {
+                    match staged.install(&binaries) {
+                        Ok(changed) => return Some(changed),
+                        Err(err) => {
+                            self.status = err.into();
+                            self.notice = Some(err.into());
+                        }
+                    }
+                }
+                Ok(Some(Candidate::Offered(asset) | Candidate::Verified { asset, .. })) => {
+                    self.report(format!("v{} available. Restarts when idle", asset.version));
+                    self.ready = Some(asset);
                 }
             }
         }
         self.ready.as_ref()?;
-        if open || busy(board, phase, now) {
-            self.quiet_since = None;
+        if blocked || now.saturating_duration_since(*self.quiet_since.get_or_insert(now)) < QUIET {
             return None;
         }
-        if now.saturating_duration_since(*self.quiet_since.get_or_insert(now)) < QUIET {
-            return None;
-        }
-        let download = self.ready.take()?;
-        self.quiet_since = None;
-        self.next = now + INTERVAL;
-        let root = self.root.as_ref()?;
-        match install::stage(root, download.version, &download.binaries)
-            .and_then(|s| s.install(&download.binaries))
-        {
-            Ok(changed) => Some(changed),
-            Err(err) => {
-                self.status = err.into();
-                self.notice = Some(err.into());
-                None
-            }
-        }
+        let root = self.root.clone()?;
+        let asset = self.ready.take()?;
+        self.status = format!("Verifying v{}…", asset.version);
+        self.spawn(move || prepare(root, asset, latest));
+        None
     }
 }
 

@@ -1,0 +1,42 @@
+name: Bug report
+description: Describe a problem you can reproduce in Windows Island.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. [Report security concerns privately](https://github.com/hasnainmumtaz/windows-island/blob/main/SECURITY.md).
+        Remove personal information, messages, credentials and private paths from examples and screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: Windows Island version
+      description: Check the tray menu or give the commit if you built it yourself.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Run winver and type the version and build number only.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the app state and list what you did in order.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+      description: What did you expect, what happened and how often does it happen?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Relevant setup
+      description: For display issues, include monitor count and scaling. For integrations, include the app version or a minimal command with sample data.

@@ -1,10 +1,13 @@
 //! Screen geometry and the live information displayed by the island.
+use sha2::{Digest, Sha256};
 use std::mem::size_of;
+use windows::core::PCWSTR;
 use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM, POINT, RECT, SYSTEMTIME},
     Graphics::Gdi::{
-        ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
-        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        ClientToScreen, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW,
+        MonitorFromPoint, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, HDC, HMONITOR, MONITORINFOEXW,
+        MONITOR_DEFAULTTOPRIMARY,
     },
     System::{
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
@@ -14,13 +17,15 @@ use windows::Win32::{
         HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::{
             GetClassNameW, GetClientRect, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
-            GetSystemMetrics, IsIconic, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
+            GetSystemMetrics, IsIconic, IsWindowVisible, EDD_GET_DEVICE_INTERFACE_NAME,
+            SM_CXSCREEN, SM_CYSCREEN,
         },
     },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Desktop {
+    pub identity: Option<u128>,
     pub center: i32,
     pub top: i32,
     pub scale: f32,
@@ -76,13 +81,14 @@ impl Desktop {
     }
 
     fn monitor(handle: HMONITOR) -> Option<Self> {
-        let mut monitor = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !unsafe { GetMonitorInfoW(handle, &mut monitor) }.as_bool() {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // GetMonitorInfoW fills the full extended structure when cbSize
+        // includes szDevice. Pass the allocation, not just the leading field.
+        if !unsafe { GetMonitorInfoW(handle, std::ptr::from_mut(&mut info).cast()) }.as_bool() {
             return None; // Disconnected during enumeration.
         }
+        let monitor = info.monitorInfo;
         let bounds = monitor.rcMonitor;
         if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
             return None;
@@ -92,7 +98,9 @@ impl Desktop {
         {
             x = unsafe { GetDpiForSystem() };
         }
-        Some(Self::from_area(bounds, monitor.rcWork, x))
+        let mut desktop = Self::from_area(bounds, monitor.rcWork, x);
+        desktop.identity = display_identity(&info.szDevice);
+        Some(desktop)
     }
 
     pub(crate) fn from_area(bounds: RECT, area: RECT, dpi: u32) -> Self {
@@ -104,6 +112,7 @@ impl Desktop {
         let width = area.right - area.left;
         let max_scale = (width as f32 / 400.0).clamp(1.0, 4.0);
         Self {
+            identity: None,
             center: area.left + width / 2,
             top: area.top,
             scale: (dpi as f32 / 96.0).clamp(1.0, max_scale),
@@ -221,8 +230,43 @@ impl Desktop {
     }
 }
 
+// A GDI display name (DISPLAY1 etc.) may be reassigned on a primary swap.
+// Store only an opaque fingerprint of the monitor's device interface path.
+fn display_identity(name: &[u16; 32]) -> Option<u128> {
+    if !name.contains(&0) || name[0] == 0 {
+        return None;
+    }
+    for index in 0..16 {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // The null-terminated adapter name lives through the synchronous call.
+        if !unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(name.as_ptr()),
+                index,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        }
+        .as_bool()
+        {
+            break;
+        }
+        if device.StateFlags & DISPLAY_DEVICE_ACTIVE != 0 && device.DeviceID[0] != 0 {
+            let end = device.DeviceID.iter().position(|&c| c == 0)?;
+            let path = String::from_utf16(&device.DeviceID[..end]).ok()?;
+            let hash = Sha256::digest(path.to_ascii_lowercase());
+            return Some(u128::from_be_bytes(hash[..16].try_into().unwrap()));
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
+    pub month: u16,
     pub time: String,
     pub date: String,
     pub short_date: String,
@@ -250,6 +294,7 @@ impl Info {
         let hour = (local.wHour + 11) % 12 + 1;
         let suffix = if local.wHour < 12 { "AM" } else { "PM" };
         Self {
+            month: local.wMonth,
             time: format!("{hour}:{:02} {suffix}", local.wMinute),
             date: format!("{weekday}, {month} {day}"),
             short_date: format!("{weekday} {day}"),

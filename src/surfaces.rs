@@ -18,6 +18,7 @@ pub struct Surface {
     pub chat_icon: Option<tiny_skia::Pixmap>,
     pub motion: Motion,
     pub moving: bool,
+    pub winter: crate::winter::Scene,
     pub hover: Button,
     pub cache: TextCache,
 }
@@ -32,6 +33,7 @@ impl Surface {
             chat_icon: None,
             motion: Motion::new(Mode::Idle, Instant::now()),
             moving: false,
+            winter: crate::winter::Scene::default(),
             hover: Button::None,
             cache: TextCache::default(),
         }

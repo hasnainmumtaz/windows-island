@@ -6,7 +6,7 @@ mod hub;
 mod prefs;
 use hub::{chat_key, Hub, MUSIC, ROWS, TIMER};
 use island_core::{Key, Kind, State};
-use prefs::Preferences;
+use prefs::{Preferences, SettingsFile};
 mod chat;
 mod desktop;
 mod draw;
@@ -18,11 +18,13 @@ mod presence;
 #[cfg(test)]
 mod screenshots;
 mod skydive;
+mod startup;
 mod surfaces;
 mod tray;
 mod ui;
 mod update;
 mod volume;
+mod winter;
 
 use crate::{
     desktop::{Desktop, Info},
@@ -70,9 +72,22 @@ fn run() -> Result<()> {
     let rolled_back = flags.iter().any(|a| a == "--update-rolled-back");
     if rolled_back {
         app.prefs.auto_update = false;
-        let _ = app.prefs.save();
+        app.settings.save(&app.prefs);
     }
     let mut updates = update::Updates::new(rolled_back);
+    let mut warning = app.settings.warning();
+    if let Some(message) = warning {
+        // Avoid promising a permanent opt-out when recovery could only
+        // disable updates in memory.
+        updates.notice = None;
+        if rolled_back {
+            tray.notify(&format!(
+                "Previous version restored. Updates are off for this session. {message}"
+            ));
+        } else {
+            tray.notify(message);
+        }
+    }
     app.visible = !flags.iter().any(|a| a == "--start-hidden");
     app.update(&mut screens)?;
     if flags.iter().any(|a| a == "--after-update") {
@@ -95,7 +110,13 @@ fn run() -> Result<()> {
                     .flatten()
             }) {
                 let action = if action == Action::Menu {
-                    tray.menu(app.visible, &app.prefs, screens[0].window.hotkey, &updates)
+                    tray.menu(
+                        app.visible,
+                        &app.prefs,
+                        app.settings.warning().is_some(),
+                        screens[0].window.hotkey,
+                        &updates,
+                    )
                 } else {
                     Some(action)
                 };
@@ -104,12 +125,15 @@ fn run() -> Result<()> {
                         return Ok(());
                     }
                     match a {
+                        Action::SetStartup(enabled) => {
+                            if let Err(message) = startup::set(enabled) {
+                                tray.notify(message);
+                            }
+                        }
                         Action::CheckUpdates => updates.start(true),
                         Action::ToggleUpdates => {
                             app.prefs.auto_update = !app.prefs.auto_update;
-                            if app.prefs.save().is_err() {
-                                tray.notify("Cannot save update preferences in this folder.");
-                            }
+                            app.settings.save(&app.prefs);
                             updates.toggle(app.prefs.auto_update);
                         }
                         _ => {
@@ -130,6 +154,12 @@ fn run() -> Result<()> {
             }
         }
         app.update(&mut screens)?;
+        if warning != app.settings.warning() {
+            warning = app.settings.warning();
+            if let Some(message) = warning {
+                tray.notify(message);
+            }
+        }
         if let Some(update) = updates.tick(
             app.prefs.auto_update,
             app.open
@@ -145,7 +175,7 @@ fn run() -> Result<()> {
             drop(app);
             if update.restart(hidden).is_err() {
                 unsafe {
-                    MessageBoxW(None,w!("Unable to restart Windows Island. Check .island-previous in the installation folder."),w!("Windows Island"),MB_ICONERROR|MB_OK);
+                    MessageBoxW(None,w!("Windows Island could not restart. Close any running Island tools. Check .island-previous in the installation folder and restore the previous app and CLI together."),w!("Windows Island"),MB_ICONERROR|MB_OK);
                 }
             }
             return Ok(());
@@ -175,6 +205,18 @@ impl From<&island_core::Entry> for Displayed {
             kind: e.event.kind,
             port: e.event.port,
         }
+    }
+}
+
+fn server_port(displayed: Option<&Displayed>, current: Option<&island_core::Entry>) -> Option<u16> {
+    let entry = current?;
+    if entry.event.kind == Kind::Server
+        && entry.event.state == State::Ready
+        && displayed? == &Displayed::from(entry)
+    {
+        entry.event.port
+    } else {
+        None
     }
 }
 
@@ -216,6 +258,7 @@ struct App {
     page: Page,
     open: bool,
     prefs: Preferences,
+    settings: SettingsFile,
     hub: Hub,
     display_keys: Vec<Displayed>,
     display_detail: Option<Displayed>,
@@ -228,6 +271,7 @@ struct App {
     next_info: Instant,
     next_poll: Instant,
     next_draw: Instant,
+    animate_winter: bool,
     next_dock: Instant,
     collapse: Instant,
     sound_until: Instant,
@@ -243,7 +287,7 @@ impl App {
     fn new() -> Self {
         let now = Instant::now();
         let mut volume = Volume::new();
-        let prefs = Preferences::load();
+        let (prefs, settings) = SettingsFile::load();
         host::accept(prefs.track_dev);
         Self {
             panel: 0,
@@ -259,6 +303,7 @@ impl App {
             page: Page::Focus,
             open: false,
             prefs,
+            settings,
             hub: Hub::default(),
             display_keys: Vec::new(),
             display_detail: None,
@@ -271,6 +316,7 @@ impl App {
             next_poll: now,
             next_info: now,
             next_draw: now,
+            animate_winter: winter::motion_enabled(),
             next_dock: now,
             collapse: now,
             sound_until: now,
@@ -368,6 +414,7 @@ impl App {
                 self.prefs.hide_fullscreen = !self.prefs.hide_fullscreen;
                 self.next_poll = Instant::now();
             }
+            Action::SetWinter(setting) => self.prefs.winter = setting,
             Action::ToggleVolume => self.prefs.show_volume = !self.prefs.show_volume,
             Action::ShowActivities => self.show_board(),
             Action::ToggleDev => {
@@ -385,16 +432,12 @@ impl App {
             Action::ToggleChat => {
                 self.prefs.track_chat = !self.prefs.track_chat;
                 self.hub.sync_chats(Vec::new(), Instant::now());
-                self.watcher = if self.watcher.is_some() {
-                    None
-                } else {
-                    Some(chat::Watcher::start())
-                };
+                self.watcher = self.prefs.track_chat.then(chat::Watcher::start);
             }
             _ => {}
         }
         if before != self.prefs {
-            let _ = self.prefs.save();
+            self.settings.save(&self.prefs);
         }
     }
 
@@ -448,8 +491,7 @@ impl App {
             return Button::ShowChat;
         }
         let b = button(mode, self.focus.phase, x, y);
-        if matches!(b, Button::OpenServer | Button::Acknowledge)
-            && self.hub.detail().map(Displayed::from) != self.display_detail
+        if b == Button::Acknowledge && self.hub.detail().map(Displayed::from) != self.display_detail
         {
             return Button::None;
         }
@@ -471,11 +513,7 @@ impl App {
                 }
             }
             Button::OpenServer
-                if self.hub.detail().is_none_or(|e| {
-                    e.event.kind != Kind::Server
-                        || e.event.port.is_none()
-                        || e.event.state != State::Ready
-                }) =>
+                if server_port(self.display_detail.as_ref(), self.hub.detail()).is_none() =>
             {
                 Button::None
             }
@@ -564,12 +602,7 @@ impl App {
             }
             Button::OpenServer => {
                 // Never execute a publisher-supplied command, URL or hostname.
-                if let Some(port) = self
-                    .hub
-                    .detail()
-                    .filter(|e| e.event.kind == Kind::Server && e.event.state == State::Ready)
-                    .and_then(|e| e.event.port)
-                {
+                if let Some(port) = server_port(self.display_detail.as_ref(), self.hub.detail()) {
                     let url = HSTRING::from(format!("http://127.0.0.1:{port}/"));
                     unsafe {
                         windows::Win32::UI::Shell::ShellExecuteW(
@@ -639,8 +672,9 @@ impl App {
         }
         self.dirty = true;
         if let Some((x, y)) = g.pending {
-            self.prefs.set_position(g.screen, x, y);
-            let _ = self.prefs.save();
+            self.prefs
+                .set_display_position(g.screen, screen.desk.identity, x, y);
+            self.settings.save(&self.prefs);
         } else {
             self.press(&screen.window, g.click, 0.);
         }
@@ -704,6 +738,9 @@ impl App {
                 }
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
+                if e.msg == WM_SETTINGCHANGE {
+                    self.animate_winter = winter::motion_enabled();
+                }
                 self.next_info = Instant::now();
                 self.next_poll = Instant::now();
                 self.dirty = true;
@@ -798,6 +835,12 @@ impl App {
                 }
             }
             if surfaces::reconcile(screens, self.prefs.all_displays, &self.hub) {
+                // A retained window may now represent a different display.
+                if self.grab.take().is_some() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 if self.panel >= screens.len() {
                     self.close();
                     self.panel = 0;
@@ -805,6 +848,12 @@ impl App {
                 self.dirty = true;
                 self.next_poll = now;
                 self.next_dock = now;
+            }
+            if self
+                .prefs
+                .align_displays(screens.iter().map(|s| s.desk.identity))
+            {
+                self.settings.save(&self.prefs);
             }
             if info != self.info {
                 self.dirty = true;
@@ -850,6 +899,7 @@ impl App {
             let native = if self.prefs.dock_skydive && self.visible {
                 self.follow.read()
             } else {
+                self.follow = skydive::Follow::default();
                 skydive::Controls::default()
             };
             for screen in screens.iter_mut() {
@@ -916,6 +966,7 @@ impl App {
             if !self.visible || screen.fullscreen {
                 screen.window.show(false);
                 screen.hover = Button::None;
+                screen.winter = winter::Scene::default();
                 continue;
             }
             interval = interval.min(self.render_screen(screen, index, now)?);
@@ -955,7 +1006,13 @@ impl App {
                     .hub
                     .visible_chats()
                     .any(|s| s.reply == chat::Reply::Generating));
-        if self.dirty || changed || screen.moving || (wave && now >= self.next_draw) {
+        let winter = self.prefs.winter.active(self.info.month) && screen.dock.is_none();
+        let snowfall = screen.winter.tick(
+            now,
+            winter && self.animate_winter && matches!(mode, Mode::Idle),
+            hover == Button::Expand,
+        );
+        if self.dirty || changed || screen.moving || snowfall || (wave && now >= self.next_draw) {
             // Only the expanded view owns the click map. Painting a compact
             // island on another display must never clear that panel's actions.
             if panel {
@@ -987,6 +1044,17 @@ impl App {
                 pin: self.prefs.pinned,
                 hover,
                 elapsed: now.saturating_duration_since(self.started).as_secs_f32(),
+                winter: winter.then(|| {
+                    // Activity snow samples existing waveform, shimmer or focus
+                    // clock updates and never schedules a frame of its own.
+                    let running_timer = matches!(mode, Mode::Timer | Mode::Group(Glance::Timer))
+                        && self.focus.phase == Phase::Running;
+                    screen.winter.frame(
+                        now,
+                        self.started,
+                        self.animate_winter && (wave || running_timer),
+                    )
+                }),
             };
             let (shown, opacity) = if t < 0.22 {
                 (screen.motion.from, 1. - t / 0.22)
@@ -1039,10 +1107,45 @@ impl App {
             45
         } else if wave {
             50
+        } else if let Some(interval) = screen.winter.interval() {
+            interval
         } else if panel {
             85
         } else {
             150
         })
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    use island_core::{Activity, Board};
+
+    #[test]
+    fn server_click_requires_the_same_ready_instance_and_port_as_painted() {
+        let mut board = Board::new();
+        let now = Instant::now();
+        let key = Key::Tool("app".into());
+        let ready = |port| {
+            Activity::new("app", "app", Kind::Server)
+                .state(State::Ready)
+                .port(port)
+        };
+        assert!(board.publish(ready(3000), now));
+        let displayed = Displayed::from(board.get(&key).unwrap());
+        let click = |b: &Board| server_port(Some(&displayed), b.get(&key));
+        assert_eq!(click(&board), Some(3000));
+        assert_eq!(server_port(None, board.get(&key)), None);
+        assert!(board.publish(ready(3001), now));
+        assert_eq!(click(&board), None);
+        assert!(board.publish(ready(3000).state(State::Running), now));
+        assert_eq!(click(&board), None);
+        assert!(board.remove(&key));
+        assert_eq!(click(&board), None);
+        assert!(board.publish(ready(3000), now + ms(1)));
+        assert_eq!(click(&board), None);
+        let refreshed = Displayed::from(board.get(&key).unwrap());
+        assert_eq!(server_port(Some(&refreshed), board.get(&key)), Some(3000));
     }
 }

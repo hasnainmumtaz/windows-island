@@ -1,5 +1,13 @@
 # Working on Windows Island
 
+Thanks for helping improve Windows Island. A small fix to the docs, a reproducible bug or a test for a display setup we missed can all help.
+
+- [Get help or suggest a feature](SUPPORT.md). For a larger change, discuss the workflow with the maintainer before writing code.
+- [Explore the app](https://windowsisland.vercel.app) or [start a developer integration](https://windowsisland.vercel.app/developers).
+- [Build locally](#build-on-windows), [make an update](#make-an-update) and [check your changes](#required-checks).
+
+Please follow the [code of conduct](CODE_OF_CONDUCT.md) and [report security concerns privately](SECURITY.md). Windows Island uses the [MIT License](LICENSE).
+
 ## Build on Windows
 
 Install the stable x64 MSVC toolchain from [rustup](https://rustup.rs/) and Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. Run in PowerShell with GitHub access to this private repository.
@@ -76,11 +84,44 @@ git tag -a "v$version" -m "Windows Island $version"
 git push origin "v$version"
 ```
 
-Check the release ZIP and its SHA256 file in [Releases](https://github.com/hasnainmumtaz/windows-island/releases). The ZIP contains only **Windows Island.exe** and **island-dev.exe**. A checksum detects a corrupted download. These executables are unsigned.
+Tags create a **draft** only. The workflow requires a merged PR on each branch, identical main and stable source trees, the exact main commit and a passing main push build. Keep the repository private. The same checks run on the signing machine. Verify the root version, the trusted signing scripts and the publisher key against your reviewed checkout before continuing.
+
+### Sign and publish
+
+Use PowerShell 7.3 or later on the signing machine. Its Windows profile holds the non-exportable P-256 key `WindowsIsland.Release.P256.v1`. The repository and Actions runners receive only the public key. Preserve the profile. Before changing machines, ship a reviewed transition release signed by the current key containing the new public key. If the key is lost, distribute a verified manual upgrade through a separately trusted channel.
+
+Download the tag run’s **windows-x64** artifact into a clean folder. Verify the final ZIP using the previous updater and the current package checks. Compute the ZIP’s SHA-256 locally. Supply that value from the reviewed artifact, independently of the draft. From a clean checkout of the tag, run the following commands with the artifact path and release tag set for this build.
+
+```powershell
+./scripts/publish-release.ps1 -SelfTest
+$expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $artifactZip).Hash
+./scripts/publish-release.ps1 -Tag $tag -ExpectedSha256 $expected
+```
+
+The script checks both branches, the tag, CI and the draft. It signs the exact ASCII checksum line (lowercase digest, two spaces, versioned ZIP filename, LF) with ECDSA P-256 and SHA-256. The signature is a 64-byte IEEE P1363 file named after the ZIP with a `.sig` suffix. It uploads the signature and checks all three asset digests before publishing. If interrupted, inspect the draft and its assets before starting over. Never publish a draft manually without verifying its signature.
+
+Immutable releases lock published assets. Correct a mistake with a higher version. No automatic update client through v0.6.1 can enforce this new key on its first upgrade. For that transition verify the artifact independently.
+
+## Required checks
+
+The Windows workflow runs on pull requests, both release branches (`main` and `stable`), version tags and manual dispatch. A weekly RustSec check also runs on the default branch. The tag job can only draft a release after the dependency audit and Windows build pass.
+
+The Windows runner checks formatting, workspace tests, the release policy, synthetic ChatGPT windows, release packaging and an isolated overlay lifecycle. It stages the ZIP through the same archive reader and version checks as the installed updater. The overlay test needs a desktop without another running island. Leave that test to an isolated runner if you use the island on your development machine.
+
+Run these additional checks locally after packaging, from the repository root.
+
+```powershell
+cargo audit
+./tests/release-gate.ps1
+cargo test --locked --bin windows-island chat::native_test:: -- --ignored --test-threads=1
+cargo test --locked --offline --bin windows-island update::archive::tests::local_package -- --ignored --exact --nocapture
+```
+
+For release acceptance, check two physical monitors with different scale factors, change the primary display, reconnect a monitor and verify remembered positions. Check a muted Skydive dock through a drag and release. Use live voice or ChatGPT only with the operator’s consent. Screenshot generators are maintenance tools and require their own reviewed inputs.
 
 ## Test the updater
 
-The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. With GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.
+The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. After the first signed release, with GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.
 
 ```powershell
 cargo test --locked --bin windows-island update::install::tests::private_package -- --ignored --exact --nocapture
@@ -94,5 +135,5 @@ For one machine, see [manual recovery](docs/UPDATES.md#roll-back-one-installatio
 
 1. Identify the release PR merged into `stable` and its first parent. Check the comparison against the previous stable tag. The later synchronization PR into `main` may contain only documentation.
 2. Create a clean recovery branch from the affected release. For a release merge commit, use `git revert --no-commit -m 1 <release-merge-sha>`. Review the resulting diff against the previous tag. Preserve any newer unrelated work. Use a targeted fix instead if reverting the entire release would discard needed changes.
-3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.6.1 could ship as v0.6.2 if that version is available.
+3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.7.0 could ship as v0.7.1 if that version is available.
 4. Run the same release PR, synchronization and verification steps. Publish the new tag only after checks pass. Verify the ZIP through the private package test and confirm a client on the affected version can see the higher release.

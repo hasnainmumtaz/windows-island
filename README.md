@@ -11,6 +11,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/hasnainmumtaz/windows-island/releases/latest">Download for Windows x64</a></strong>
+  &nbsp; · &nbsp; <a href="https://windowsisland.vercel.app">Website</a>
   &nbsp; · &nbsp; <a href="#quick-start">Quick start</a>
   &nbsp; · &nbsp; <a href="docs/DEVELOPERS.md">Rust SDK</a>
   &nbsp; · &nbsp; <a href="https://github.com/hasnainmumtaz/windows-island/releases">Release notes</a>
@@ -24,7 +25,13 @@
 2. Extract both executables into a writable folder and run **Windows Island.exe**. Keep **island-dev.exe** beside it for terminal integrations.
 3. Click the island or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. Start a focus timer to try it, or open **Activities** to see running work.
 
-The app runs without an installer, startup entry or background service. It saves preferences alongside the executables. Release binaries are unsigned.
+The app runs without an installer or background service. It saves preferences alongside the executables. New update packages require a publisher signature. The executables have no Windows Authenticode signature. See [updates and recovery](docs/UPDATES.md).
+
+### Start with Windows
+
+Right-click the island or its tray icon and select **Start with Windows** to open it automatically when you sign in. Clear the same option to remove the entry. This applies only to your Windows account. New installations leave it off until you opt in.
+
+The checkmark reflects the registered launcher. Windows can also disable startup apps in **Settings → Apps → Startup**. In-place updates keep the same launcher path. Before moving or deleting the portable folder, clear the option in the old copy. You can turn it on again from the new location.
 
 ## Arrange your displays
 
@@ -41,6 +48,10 @@ Drag the compact island to move it. Each screen remembers its own position. Open
 | Use only the primary display | Right-click → clear **Show on all displays** |
 
 Right-click the island or the sunset icon in the system tray for settings. By default, a full-screen app hides only the island on that display.
+
+### Winter scene
+
+From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. A few snowflakes also appear along the edges of compact media, ChatGPT and focus views. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
 
 ### Skydive
 
@@ -91,6 +102,12 @@ The [Rust SDK](docs/DEVELOPERS.md#publish-from-another-rust-project) lets your t
 - **ChatGPT and Skydive** provide window or control metadata. Windows Island does not read your messages, capture the screen or start the microphone. [Skydive's own permissions](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still apply.
 - **Developer activity** travels through local Windows messages. Keep sensitive data out of activity labels. Turn off **Accept developer activities** to stop receiving them.
 
-[Build from source](CONTRIBUTING.md#build-on-windows) · [Contribute](CONTRIBUTING.md#make-an-update) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
+## Get involved
+
+Building an integration? Start with the [developer guide](https://windowsisland.vercel.app/developers). For changes to the app, [build it on Windows](CONTRIBUTING.md#build-on-windows) and [open a pull request](CONTRIBUTING.md#make-an-update). Bug reports, test cases and documentation fixes are welcome.
+
+[Get support](SUPPORT.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Report a security issue](SECURITY.md) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
+
+Windows Island is licensed under the [MIT License](LICENSE).
 
 Windows Island is independent of OpenAI. ChatGPT, Skydive and their marks belong to OpenAI. The activity and display examples use sample data rendered by the Windows app. The Skydive examples use captured Windows controls.
