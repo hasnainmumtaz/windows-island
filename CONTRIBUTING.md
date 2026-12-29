@@ -53,7 +53,9 @@ The [screenshot test](src/screenshots.rs) uses fixed sample data and the same Ru
 
 ```powershell
 cargo test --locked --bin windows-island screenshots::render_docs -- --ignored --exact
-Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png, .\target\screenshots\displays.png -Destination .\docs\images -Force
+cargo test --locked --bin windows-island screenshots::render_timers -- --ignored --exact
+cargo test --locked --bin windows-island screenshots::render_winter -- --ignored --exact
+Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png, .\target\screenshots\displays.png, .\target\screenshots\feedback.png, .\target\screenshots\timers.png, .\target\screenshots\winter-full.png -Destination .\docs\images -Force
 ```
 
 For the Skydive gallery, capture only the combined bar with an empty composer at the center and edge. Use the same display scale for both. Inspect the crops for private content before staging them locally as `target/screenshots/input-center.png` and `target/screenshots/input-edge.png`. Run `cargo test --locked --bin windows-island screenshots::skydive_gallery -- --ignored --exact`, inspect `target/screenshots/skydive.png` and copy only the finished gallery into `docs/images`. The README mark is the 256-pixel PNG from `island.ico`.

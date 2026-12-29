@@ -220,9 +220,13 @@ impl Board {
         rows
     }
     pub fn lead(&self, now: Instant) -> Option<&Entry> {
+        self.lead_where(now, |_| true)
+    }
+    /// Pick the highest-priority eligible match without building a sorted list.
+    pub fn lead_where(&self, now: Instant, include: impl Fn(&Entry) -> bool) -> Option<&Entry> {
         self.entries
             .iter()
-            .filter(|e| e.eligible(now))
+            .filter(|e| include(e) && e.eligible(now))
             .max_by_key(|e| (e.priority(now), e.order))
     }
 }
@@ -232,6 +236,20 @@ mod tests {
     use super::*;
     fn job(id: &str, s: State) -> Activity {
         Activity::new(id, "Site", Kind::Build).state(s)
+    }
+    #[test]
+    fn filtered_lead_observes_priority_order_and_expiry() {
+        let now = Instant::now();
+        let mut board = Board::new();
+        board.publish(job("first", State::Succeeded), now);
+        board.publish(job("second", State::Succeeded), now);
+        board.local("alert", job("alert", State::Failed), now);
+        let tools = |e: &Entry| matches!(e.key, Key::Tool(_));
+        assert_eq!(board.lead(now).unwrap().event.id, "alert");
+        assert_eq!(board.lead_where(now, tools).unwrap().event.id, "second");
+        assert!(board
+            .lead_where(now + Duration::from_secs(9), tools)
+            .is_none());
     }
     #[test]
     fn new_failures_surface_but_no_completion_is_lost() {

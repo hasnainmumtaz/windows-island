@@ -1,30 +1,25 @@
 //! Shared compact and expanded presentations for all activity providers.
 use crate::{
     draw::{Canvas, Face::*},
-    hub::{is_chat, MUSIC, ROWS, TIMER},
-    icons::*,
+    hub::{is_chat, MUSIC, ROWS, STOPWATCH, TIMER},
     model::{Button, Mode, Page, Phase},
+    palette::*,
     ui::View,
 };
 use island_core::{Entry, Key, Kind, State};
 use tiny_skia::{PixmapPaint, Transform};
 
-const DIM: u32 = 0x99999f;
-const MINT: u32 = 0x80e1b3;
-const CORAL: u32 = 0xff897f;
-const SKY: u32 = 0x8fc4ff;
-
 fn state(e: &Entry, v: &View) -> (&'static str, u32) {
     if is_chat(&e.key) {
         return if e.finished() {
-            ("Finished", WHITE)
+            ("Finished", LIGHT)
         } else {
             ("Generating", WHITE)
         };
     }
     if e.key == MUSIC {
         return if v.track.is_some_and(|t| t.playing) {
-            ("Playing", ACCENT)
+            ("Playing", WHITE)
         } else {
             ("Paused", LIGHT)
         };
@@ -32,23 +27,31 @@ fn state(e: &Entry, v: &View) -> (&'static str, u32) {
     if e.key == TIMER {
         return match v.focus.phase {
             Phase::Paused => ("Paused", LIGHT),
-            Phase::Done => ("Complete", ACCENT),
-            _ => ("Focusing", ACCENT),
+            Phase::Done => ("Complete", LIGHT),
+            _ => ("Focusing", WHITE),
+        };
+    }
+    if e.key == STOPWATCH {
+        return match v.stopwatch.phase() {
+            Phase::Done => ("Stopped", LIGHT),
+            Phase::Paused => ("Paused", LIGHT),
+            Phase::Running => ("Running", WHITE),
+            Phase::Ready => ("Ready", LIGHT),
         };
     }
     match (e.event.kind, e.event.state) {
-        (_, State::Failed) => ("Failed", CORAL),
-        (Kind::Server, State::Waiting) => ("Offline", CORAL),
+        (_, State::Failed) => ("Failed", ALERT),
+        (Kind::Server, State::Waiting) => ("Offline", ALERT),
         (_, State::Waiting) => ("Waiting", ACCENT),
         (_, State::Cancelled) => ("Cancelled", LIGHT),
-        (Kind::Test, State::Succeeded) => ("Passed", MINT),
-        (_, State::Succeeded) => ("Done", MINT),
-        (Kind::Server, State::Ready) => ("Listening", MINT),
-        (_, State::Ready) => ("Ready", MINT),
-        (Kind::Build, State::Running) => ("Building", SKY),
-        (Kind::Test, State::Running) => ("Testing", SKY),
+        (Kind::Test, State::Succeeded) => ("Passed", LIGHT),
+        (_, State::Succeeded) => ("Done", LIGHT),
+        (Kind::Server, State::Ready) => ("Listening", WHITE),
+        (_, State::Ready) => ("Ready", WHITE),
+        (Kind::Build, State::Running) => ("Building", WHITE),
+        (Kind::Test, State::Running) => ("Testing", WHITE),
         (Kind::Ai, State::Running) => ("Generating", WHITE),
-        _ => ("Running", SKY),
+        _ => ("Running", WHITE),
     }
 }
 fn category(k: Kind) -> &'static str {
@@ -89,6 +92,9 @@ fn subtitle(e: &Entry, v: &View) -> String {
     if e.key == TIMER {
         return v.focus.time();
     }
+    if e.key == STOPWATCH {
+        return v.stopwatch.time(v.now);
+    }
     if e.key == MUSIC {
         return if e.event.detail.is_empty() {
             "Media".into()
@@ -107,13 +113,6 @@ fn subtitle(e: &Entry, v: &View) -> String {
 
 pub(crate) fn glyph(c: &mut Canvas, v: &View, e: &Entry, x: f32, y: f32) {
     let (_, ink) = state(e, v);
-    let plate = match ink {
-        MINT => 0x142c24,
-        CORAL => 0x351c1c,
-        SKY => 0x16273a,
-        ACCENT => 0x322517,
-        _ => 0x242428,
-    };
     if is_chat(&e.key) {
         if let Some(mark) = v.chat_icon {
             let dx = (x * c.scale - mark.width() as f32 / 2.).round() as i32;
@@ -129,9 +128,14 @@ pub(crate) fn glyph(c: &mut Canvas, v: &View, e: &Entry, x: f32, y: f32) {
             return;
         }
     }
+    let plate = if ink == ALERT { ALERT_BG } else { CONTROL };
     c.rect(x - 15., y - 15., 30., 30., 9., plate);
     if e.key == TIMER {
         c.clock(x, y, 7.5, ink);
+        return;
+    }
+    if e.key == STOPWATCH {
+        c.stopwatch(x, y, ink);
         return;
     }
     if e.key == MUSIC {
@@ -216,8 +220,7 @@ fn close(c: &mut Canvas, x: f32, y: f32) {
 pub fn work(c: &mut Canvas, v: &View) {
     let Some(e) = v
         .hub
-        .board
-        .lead(v.now)
+        .activity_lead(v.now)
         .filter(|e| matches!(e.key, Key::Tool(_)))
     else {
         return;
@@ -236,7 +239,7 @@ pub fn work(c: &mut Canvas, v: &View) {
         false,
     );
     if let Some(p) = progress {
-        c.rect(46., 27., 104., 2.5, 1.3, 0x36373a);
+        c.rect(46., 27., 104., 2.5, 1.3, TRACK);
         c.rect(46., 27., 104. * p as f32 / 100., 2.5, 1.3, ink);
         c.label(&format!("{p}%"), 163., 19.5, 60., 13., Bold, ink, true);
     } else {
@@ -251,18 +254,18 @@ pub fn count(c: &mut Canvas, v: &View, base: Mode) {
         Mode::Idle => 0,
         _ => 1,
     };
-    let n = v.hub.board.len().saturating_sub(shown);
+    let n = v.hub.activity_count().saturating_sub(shown);
     if n == 0 {
         return;
     }
     let ink = if v.hub.board.any_attention() {
-        CORAL
+        ALERT
     } else {
         WHITE
     };
-    c.rect(w - 1., cy - 7., 1., 14., 0.5, 0x3b3b3d);
+    c.rect(w - 1., cy - 7., 1., 14., 0.5, DIVIDER);
     if v.hover == Button::Activities {
-        c.dot(w + 19., cy, 15., 0x343438);
+        c.dot(w + 19., cy, 15., CONTROL_HOVER);
     }
     c.label(
         &format!("+{n}"),
@@ -275,21 +278,21 @@ pub fn count(c: &mut Canvas, v: &View, base: Mode) {
         true,
     );
 }
-pub fn list_button(c: &mut Canvas, v: &View) {
+pub fn list_button(c: &mut Canvas, v: &View, y: f32) {
     if v.hover == Button::Activities {
-        c.dot(235., 166., 16., 0x303035);
+        c.dot(187., y, 16., CONTROL_HOVER);
     }
-    for y in [161., 166., 171.] {
-        c.dot(228., y, 1.1, LIGHT);
-        c.line(&[(232., y), (241., y)], 1.6, LIGHT);
+    for y in [y - 5., y, y + 5.] {
+        c.dot(180., y, 1.1, LIGHT);
+        c.line(&[(184., y), (193., y)], 1.6, LIGHT);
     }
     if !v.hub.board.is_empty() {
         c.dot(
-            245.,
-            158.,
+            197.,
+            y - 8.,
             3.,
             if v.hub.board.any_attention() {
-                CORAL
+                ALERT
             } else {
                 ACCENT
             },
@@ -317,7 +320,7 @@ pub fn heading(c: &mut Canvas, v: &View, page: Page) {
         return;
     }
     c.label("Activities", 21., 25., 82., 17., Bold, WHITE, false);
-    c.rect(104., 16., 26., 20., 10., 0x26262a);
+    c.rect(104., 16., 26., 20., 10., CONTROL);
     c.label(
         &v.hub.board.len().to_string(),
         104.,
@@ -353,8 +356,8 @@ pub fn heading(c: &mut Canvas, v: &View, page: Page) {
 pub fn list(c: &mut Canvas, v: &View) {
     let entries = v.hub.board.ordered(v.now);
     if entries.is_empty() {
-        c.dot(186., 108., 22., 0x252425);
-        c.line(&[(177., 108.), (183., 114.), (195., 102.)], 2.3, MINT);
+        c.dot(186., 108., 22., CONTROL);
+        c.line(&[(177., 108.), (183., 114.), (195., 102.)], 2.3, WHITE);
         c.label("All caught up", 25., 154., 322., 17., Bold, WHITE, true);
         c.label(
             "Builds, tests and AI replies will appear here.",
@@ -379,7 +382,7 @@ pub fn list(c: &mut Canvas, v: &View) {
             name = s;
         }
         if v.hover == Button::Row(i) || v.hover == Button::Remove(i) {
-            c.rect(10., y - 23., 352., 46., 13., 0x202023);
+            c.rect(10., y - 23., 352., 46., 13., CONTROL);
         }
         glyph(c, v, e, 36., y);
         let fallback;
@@ -394,16 +397,16 @@ pub fn list(c: &mut Canvas, v: &View) {
         c.label(name, 234., y - 0.6, 86., 12.5, Bold, ink, true);
         if e.dismissible() {
             if v.hover == Button::Remove(i) {
-                c.dot(338., y, 12., 0x424245);
+                c.dot(338., y, 12., CONTROL_HOVER);
             }
             close(c, 338., y);
         } else {
-            right(c, 338., y, 1., 0x929297);
+            right(c, 338., y, 1., DIM);
         }
     }
-    c.rect(20., 247., 332., 1., 0.5, 0x29292c);
+    c.rect(20., 247., 332., 1., 0.5, DIVIDER);
     for (x, button, label) in [
-        (18., Button::FocusPage, "Focus"),
+        (18., Button::TimePage, "Time"),
         (113., Button::MediaPage, "Media"),
     ] {
         c.rect(
@@ -413,13 +416,13 @@ pub fn list(c: &mut Canvas, v: &View) {
             30.,
             15.,
             if v.hover == button {
-                0x39393e
+                CONTROL_HOVER
             } else {
-                0x222225
+                CONTROL
             },
         );
-        if button == Button::FocusPage {
-            c.clock(x + 18., 270., 6.5, ACCENT);
+        if button == Button::TimePage {
+            c.clock(x + 18., 270., 6.5, LIGHT);
         } else {
             c.note(x + 18., 270., 0.85, LIGHT);
         }
@@ -432,7 +435,7 @@ pub fn list(c: &mut Canvas, v: &View) {
             255.,
             270.,
             -1.,
-            if v.hub.offset == 0 { 0x545459 } else { WHITE },
+            if v.hub.offset == 0 { DISABLED } else { WHITE },
         );
         c.label(
             &format!("{} / {pages}", v.hub.offset / ROWS + 1),
@@ -450,7 +453,7 @@ pub fn list(c: &mut Canvas, v: &View) {
             270.,
             1.,
             if v.hub.offset + ROWS >= entries.len() {
-                0x545459
+                DISABLED
             } else {
                 WHITE
             },
@@ -514,7 +517,7 @@ pub fn details(c: &mut Canvas, v: &View) {
     );
     let mut top = 114.;
     if let Some(p) = a.progress.filter(|_| a.state == State::Running) {
-        c.rect(23., 110., 272., 4., 2., 0x34343a);
+        c.rect(23., 110., 272., 4., 2., TRACK);
         c.rect(23., 110., 272. * p as f32 / 100., 4., 2., ink);
         c.label(&format!("{p}%"), 301., 111., 49., 12., Bold, LIGHT, true);
         top = 137.;
@@ -530,7 +533,7 @@ pub fn details(c: &mut Canvas, v: &View) {
         .as_ref()
         .filter(|addr| top == 114. && (a.detail.is_empty() || **addr == a.detail))
     {
-        c.rect(20., 105., 332., 1., 0.5, 0x29292c);
+        c.rect(20., 105., 332., 1., 0.5, DIVIDER);
         meta(c, 126., "Address", addr);
         meta(
             c,
@@ -553,12 +556,12 @@ pub fn details(c: &mut Canvas, v: &View) {
             paragraph(c, &addr, top, 2);
         }
         if short {
-            c.rect(20., 177., 332., 1., 0.5, 0x29292c);
+            c.rect(20., 177., 332., 1., 0.5, DIVIDER);
             meta(c, 196., "Last update", &updated);
         }
         c.label(&a.id, 23., 226., 326., 12., Body, DIM, false);
     }
-    c.rect(20., 247., 332., 1., 0.5, 0x29292c);
+    c.rect(20., 247., 332., 1., 0.5, DIVIDER);
     if let Some(port) = a
         .port
         .filter(|_| a.state == State::Ready && a.kind == Kind::Server)
@@ -570,9 +573,9 @@ pub fn details(c: &mut Canvas, v: &View) {
             30.,
             15.,
             if v.hover == Button::OpenServer {
-                0xb8f6d5
+                WHITE
             } else {
-                MINT
+                LIGHT
             },
         );
         c.label(
@@ -582,7 +585,7 @@ pub fn details(c: &mut Canvas, v: &View) {
             148.,
             13.,
             Bold,
-            0x10241b,
+            INK,
             true,
         );
     }
@@ -594,11 +597,11 @@ pub fn details(c: &mut Canvas, v: &View) {
             30.,
             15.,
             if v.hover == Button::Acknowledge {
-                0xf5f5f6
+                WHITE
             } else {
-                0xdcdce0
+                LIGHT
             },
         );
-        c.label("Dismiss", 219., 269.5, 132., 13., Bold, 0x121215, true);
+        c.label("Dismiss", 219., 269.5, 132., 13., Bold, INK, true);
     }
 }
