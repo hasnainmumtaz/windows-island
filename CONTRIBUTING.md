@@ -3,7 +3,7 @@
 Thanks for helping improve Windows Island. A small fix to the docs, a reproducible bug or a test for a display setup we missed can all help.
 
 - [Get help or suggest a feature](SUPPORT.md). For a larger change, discuss the workflow with the maintainer before writing code.
-- [Explore the app](https://windows-island-site.vercel.app) or [start a developer integration](https://windows-island-site.vercel.app/developers).
+- [Explore the app](https://windowsisland.vercel.app) or [start a developer integration](https://windowsisland.vercel.app/developers).
 - [Build locally](#build-on-windows), [make an update](#make-an-update) and [check your changes](#required-checks).
 
 Please follow the [code of conduct](CODE_OF_CONDUCT.md) and [report security concerns privately](SECURITY.md). Windows Island uses the [MIT License](LICENSE).
@@ -135,5 +135,5 @@ For one machine, see [manual recovery](docs/UPDATES.md#roll-back-one-installatio
 
 1. Identify the release PR merged into `stable` and its first parent. Check the comparison against the previous stable tag. The later synchronization PR into `main` may contain only documentation.
 2. Create a clean recovery branch from the affected release. For a release merge commit, use `git revert --no-commit -m 1 <release-merge-sha>`. Review the resulting diff against the previous tag. Preserve any newer unrelated work. Use a targeted fix instead if reverting the entire release would discard needed changes.
-3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.6.1 could ship as v0.6.2 if that version is available.
+3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.7.0 could ship as v0.7.1 if that version is available.
 4. Run the same release PR, synchronization and verification steps. Publish the new tag only after checks pass. Verify the ZIP through the private package test and confirm a client on the affected version can see the higher release.
