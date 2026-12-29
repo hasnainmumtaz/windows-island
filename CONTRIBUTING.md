@@ -10,7 +10,7 @@ Please follow the [code of conduct](CODE_OF_CONDUCT.md) and [report security con
 
 ## Build on Windows
 
-Install the stable x64 MSVC toolchain from [rustup](https://rustup.rs/) and Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. Run in PowerShell with GitHub access to this private repository.
+Install the stable x64 MSVC toolchain from [rustup](https://rustup.rs/) and Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. Run the following commands in PowerShell.
 
 ```powershell
 git clone https://github.com/hasnainmumtaz/windows-island.git
@@ -25,6 +25,8 @@ cargo build --workspace --release --locked
 The second binary is `target\release\island-dev.exe`. Running a second overlay expands the existing instance. Exit your old instance from its tray menu before trying a new binary. Keep local settings, generated binaries and credentials out of Git.
 
 ## Make an update
+
+If you cannot push to the project repository, [fork it](https://github.com/hasnainmumtaz/windows-island/fork), clone your fork and sync it with the project before making changes. Push your branch to your fork and target `hasnainmumtaz/windows-island` in the pull request.
 
 1. Pull the latest main branch with `git switch main` and `git pull --ff-only`. Create a short branch with `git switch -c feature/my-change`.
 2. Add behavior tests in the relevant crate. Keep integrations independent of rendering. Update [the SDK guide](docs/DEVELOPERS.md) if the contract changes.
@@ -53,14 +55,16 @@ The [screenshot test](src/screenshots.rs) uses fixed sample data and the same Ru
 
 ```powershell
 cargo test --locked --bin windows-island screenshots::render_docs -- --ignored --exact
-Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png, .\target\screenshots\displays.png -Destination .\docs\images -Force
+cargo test --locked --bin windows-island screenshots::render_timers -- --ignored --exact
+cargo test --locked --bin windows-island screenshots::render_winter -- --ignored --exact
+Copy-Item -LiteralPath .\target\screenshots\overview.png, .\target\screenshots\details.png, .\target\screenshots\chats.png, .\target\screenshots\displays.png, .\target\screenshots\feedback.png, .\target\screenshots\timers.png, .\target\screenshots\winter-full.png -Destination .\docs\images -Force
 ```
 
 For the Skydive gallery, capture only the combined bar with an empty composer at the center and edge. Use the same display scale for both. Inspect the crops for private content before staging them locally as `target/screenshots/input-center.png` and `target/screenshots/input-edge.png`. Run `cargo test --locked --bin windows-island screenshots::skydive_gallery -- --ignored --exact`, inspect `target/screenshots/skydive.png` and copy only the finished gallery into `docs/images`. The README mark is the 256-pixel PNG from `island.ico`.
 
 ## Package and release
 
-The [Windows workflow](.github/workflows/windows.yml) checks formatting, runs automated tests, compiles the release workspace and uploads a **windows-x64** artifact on pushes, pull requests and manual runs. Desktop tests stay local. A pushed version tag also creates a GitHub Release in this private repository. Pushing code alone does not update installations. A stable release can replace the executables on signed-in machines. Review the exact tagged commit and verify that both files are ready to ship.
+The [Windows workflow](.github/workflows/windows.yml) checks formatting, runs automated tests, compiles the release workspace and uploads a **windows-x64** artifact on pushes, pull requests and manual runs. CI uses synthetic ChatGPT windows and an isolated desktop for overlay tests. A version tag starts the draft release workflow. Only publishing a stable release makes it available to installed clients. Review the exact tagged commit and verify that both files are ready to ship.
 
 After a release build, create a portable ZIP and checksum locally with PowerShell 7.
 
@@ -84,7 +88,7 @@ git tag -a "v$version" -m "Windows Island $version"
 git push origin "v$version"
 ```
 
-Tags create a **draft** only. The workflow requires a merged PR on each branch, identical main and stable source trees, the exact main commit and a passing main push build. Keep the repository private. The same checks run on the signing machine. Verify the root version, the trusted signing scripts and the publisher key against your reviewed checkout before continuing.
+Tags create a **draft** only. The workflow requires a merged PR on each branch, identical main and stable source trees, the exact main commit and a passing main push build. The same checks run on the signing machine. Verify the root version, the trusted signing scripts and the publisher key against your reviewed checkout before continuing.
 
 ### Sign and publish
 
@@ -121,13 +125,14 @@ For release acceptance, check two physical monitors with different scale factors
 
 ## Test the updater
 
-The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. After the first signed release, with GitHub CLI signed in, use this extra test to download the latest stable release, verify its digest and read the embedded version inside a temporary directory. It never runs or installs the downloaded files.
+The normal workspace tests cover version ordering, repository selection, bad ZIPs, checksums, idle detection and file restoration. Run the following optional checks against the latest signed stable release. The first verifies the download and the second validates both executables and stages them in a temporary directory. Neither runs or installs the downloaded files. The updater starts with anonymous access through Windows `curl.exe` and can use a signed-in GitHub CLI if the repository is private or GitHub limits anonymous requests.
 
 ```powershell
-cargo test --locked --bin windows-island update::install::tests::private_package -- --ignored --exact --nocapture
+cargo test --locked --bin windows-island update::github::tests::public_or_private_download -- --ignored --exact --nocapture
+cargo test --locked --bin windows-island update::install::tests::published_package -- --ignored --exact --nocapture
 ```
 
-Keep the release contract compatible with existing clients. Upload exactly one `Windows-Island-vX.Y.Z-windows-x64.zip` under 16 MiB. It must contain only `Windows Island.exe` and `island-dev.exe` at the root. Preserve the `--after-update` readiness signal, the CLI filename and the per-user installation location. The updater uses the authenticated [GitHub release asset digest](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). It rejects missing digests and ignores draft, prerelease, duplicate-version and downgrade offers. The separate SHA256 file remains useful for manual downloads.
+Keep the release contract compatible with existing clients. Upload exactly one `Windows-Island-vX.Y.Z-windows-x64.zip` under 16 MiB. It must contain only `Windows Island.exe` and `island-dev.exe` at the root. Preserve the `--after-update` readiness signal, the CLI filename and the per-user installation location. The updater verifies the publisher signature over the versioned checksum and compares the downloaded ZIP with the [GitHub release asset digest](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). It rejects missing digests and ignores draft, prerelease, duplicate-version and downgrade offers. The separate SHA256 file remains useful for manual downloads.
 
 ## Roll back a release
 
@@ -135,5 +140,5 @@ For one machine, see [manual recovery](docs/UPDATES.md#roll-back-one-installatio
 
 1. Identify the release PR merged into `stable` and its first parent. Check the comparison against the previous stable tag. The later synchronization PR into `main` may contain only documentation.
 2. Create a clean recovery branch from the affected release. For a release merge commit, use `git revert --no-commit -m 1 <release-merge-sha>`. Review the resulting diff against the previous tag. Preserve any newer unrelated work. Use a targeted fix instead if reverting the entire release would discard needed changes.
-3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.7.0 could ship as v0.7.1 if that version is available.
-4. Run the same release PR, synchronization and verification steps. Publish the new tag only after checks pass. Verify the ZIP through the private package test and confirm a client on the affected version can see the higher release.
+3. Set a **higher** unused version in `Cargo.toml` and `island.rc`, refresh `Cargo.lock`, test and package. For example, a recovery after v0.8.0 could ship as v0.8.1 if that version is available.
+4. Run the same release PR, synchronization and verification steps. Publish the new tag only after checks pass. Verify the ZIP with `published_package` and confirm a client on the affected version can see the higher release. Clients on v0.7.0 or earlier need [one manual upgrade](docs/UPDATES.md#install-a-release-manually) once the repository is public.

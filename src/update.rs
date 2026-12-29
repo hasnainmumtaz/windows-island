@@ -70,7 +70,7 @@ fn prepare(
     let pkg = github::download(&asset)?;
     let binaries = archive::verify(&pkg)?;
     let staged = install::stage(&root, pkg.version, &binaries)?;
-    // Recheck the private repo, asset id, stable version, digest and length
+    // Recheck the pinned repo, asset id, stable version, digest and length
     // after all slow downloads and writes. A replacement starts over.
     let current = refresh()?;
     if current.as_ref() != Some(&asset) {
@@ -292,6 +292,24 @@ mod tests {
             assert!(busy(&board, Phase::Ready, now));
             assert!(!busy(&board, Phase::Ready, now + QUIET));
         }
+    }
+    #[test]
+    fn keep_stopwatch_readings_until_the_user_resets() {
+        let mut hub = crate::hub::Hub::default();
+        let mut watch = crate::stopwatch::Stopwatch::default();
+        let now = Instant::now();
+        watch.toggle(now);
+        hub.set_stopwatch(&watch, now);
+        assert!(busy(&hub.board, Phase::Ready, now));
+
+        let stop = now + Duration::from_secs(5);
+        watch.stop(stop);
+        hub.set_stopwatch(&watch, stop);
+        assert!(busy(&hub.board, Phase::Ready, stop + QUIET));
+
+        watch.reset();
+        hub.set_stopwatch(&watch, stop + QUIET);
+        assert!(!busy(&hub.board, Phase::Ready, stop + QUIET));
     }
     #[test]
     fn disabling_updates_discards_in_flight_work() {

@@ -5,9 +5,11 @@ use crate::{
     chat::{Reply, Status},
     desktop::Info,
     draw::TextCache,
+    duration_edit::Editor,
     hub::Hub,
-    model::{Button, Focus, Mode, Page},
+    model::{Button, Clocks, Focus, Mode, Page},
     presence,
+    stopwatch::Stopwatch,
     ui::{self, View},
     volume::VolumeState,
 };
@@ -20,6 +22,11 @@ use std::{
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 const SCALE: f32 = 2.0;
+const COMPACT_FOCUS: Mode = Mode::Clocks {
+    row: Clocks::Focus,
+    activity: false,
+    notice: false,
+};
 
 // One horizon palette for the gallery, matching the tray icon.
 fn backdrop(w: u32, h: u32) -> Pixmap {
@@ -102,18 +109,22 @@ fn place(canvas: &mut Pixmap, p: &Pixmap, cx: i32, top: i32) {
     );
 }
 
-#[test]
-#[ignore = "renders the README screenshots on Windows"]
-fn render_docs() {
-    let dir = Path::new("target/screenshots");
-    fs::create_dir_all(dir).unwrap();
-    let info = Info {
+fn sample_info() -> Info {
+    Info {
         month: 6,
         time: "9:41".into(),
         date: "Mon, Jun 15".into(),
         short_date: "Mon".into(),
         battery: Some((84, false)),
-    };
+    }
+}
+
+#[test]
+#[ignore = "renders the README screenshots on Windows"]
+fn render_docs() {
+    let dir = Path::new("target/screenshots");
+    fs::create_dir_all(dir).unwrap();
+    let info = sample_info();
     let mut cache = TextCache::default();
     let mut focus = Focus::default();
     let now = Instant::now();
@@ -131,10 +142,13 @@ fn render_docs() {
             info: &info,
             track: None,
             focus: &focus,
+            stopwatch: &Stopwatch::default(),
+            editor: None,
             sound: Some(VolumeState {
                 percent: 48,
                 muted: false,
             }),
+            feedback: None,
             pin: false,
             hover: Button::None,
             elapsed: 0.94,
@@ -143,6 +157,16 @@ fn render_docs() {
         ui::paint(&mut cache, SCALE, &view, mode, mode.size(), 1.)
     };
     let mut hub = Hub::default();
+    let mut feedback = backdrop(856, 120);
+    for (mode, x) in [
+        (Mode::Microphone { muted: true }, 158),
+        (Mode::Microphone { muted: false }, 416),
+        (Mode::Brightness(75), 685),
+    ] {
+        place(&mut feedback, &draw(&hub, mode), x, 40);
+    }
+    feedback.save_png(dir.join("feedback.png")).unwrap();
+
     let preview = Activity::new("store.preview", "Storefront", Kind::Server)
         .state(State::Ready)
         .port(5173);
@@ -165,13 +189,13 @@ fn render_docs() {
     let mut overview = backdrop(856, 372);
     let list = draw(&hub, Mode::Panel(Page::Activities));
     place(&mut overview, &list, 230, 39);
-    let compact = draw(&hub, hub.mode(now, icon.is_some()));
+    let compact = draw(&hub, hub.activity_mode(now, icon.is_some()));
     place(&mut overview, &compact, 636, 56);
     let mut chat = Hub::default();
     chat.sync_chats(vec![Status::sample(1, Reply::Generating)], now);
     place(
         &mut overview,
-        &draw(&chat, chat.mode(now, icon.is_some())),
+        &draw(&chat, chat.activity_mode(now, icon.is_some())),
         636,
         128,
     );
@@ -191,16 +215,17 @@ fn render_docs() {
     // Two displays sharing a single timer. The panel expands on one only.
     let mut timer = Hub::default();
     timer.set_timer(&focus, now);
-    let mut left = backdrop(414, 240);
-    let mut right = backdrop(414, 240);
-    place(&mut left, &draw(&timer, Mode::Panel(Page::Focus)), 207, 20);
-    place(&mut right, &draw(&timer, Mode::Timer), 302, 20);
+    let h = Mode::Panel(Page::Time).size().1 + 46.;
+    let mut left = backdrop(414, h as u32);
+    let mut right = backdrop(414, h as u32);
+    place(&mut left, &draw(&timer, Mode::Panel(Page::Time)), 207, 20);
+    place(&mut right, &draw(&timer, COMPACT_FOCUS), 302, 20);
     let mut frame_cache = TextCache::default();
-    let mut pair = crate::draw::Canvas::new(856., 274., SCALE, &mut frame_cache);
+    let mut pair = crate::draw::Canvas::new(856., h + 34., SCALE, &mut frame_cache);
     for (x, screen) in [(0, &left), (430, &right)] {
-        pair.rect(x as f32 + 174., 241., 78., 29., 6., 0x454653);
-        pair.rect(x as f32 + 146., 269., 134., 5., 2.5, 0x717481);
-        pair.rect(x as f32, 0., 426., 252., 21., 0x262730);
+        pair.rect(x as f32 + 174., h + 1., 78., 29., 6., 0x454653);
+        pair.rect(x as f32 + 146., h + 29., 134., 5., 2.5, 0x717481);
+        pair.rect(x as f32, 0., 426., h + 12., 21., 0x262730);
         pair.pix.draw_pixmap(
             (x + 6) * 2,
             12,
@@ -217,16 +242,16 @@ fn render_docs() {
     let active = |id| Status::sample(id, Reply::Generating);
     let done = |id| Status::sample(id, Reply::Finished);
     chats.sync_chats(vec![active(1)], ago(50));
-    let one = draw(&chats, chats.mode(now, icon.is_some()));
+    let one = draw(&chats, chats.activity_mode(now, icon.is_some()));
     place(&mut multi, &one, 218, 40);
     place(&mut row, &one, 101, 24);
     chats.sync_chats(vec![active(1), active(2)], ago(32));
     chats.sync_chats(vec![active(1), active(2), active(3)], ago(24));
-    let three = draw(&chats, chats.mode(now, icon.is_some()));
+    let three = draw(&chats, chats.activity_mode(now, icon.is_some()));
     place(&mut multi, &three, 218, 118);
     place(&mut row, &three, 285, 24);
     chats.sync_chats(vec![active(1), done(2), active(3)], ago(2));
-    let mixed = draw(&chats, chats.mode(now, icon.is_some()));
+    let mixed = draw(&chats, chats.activity_mode(now, icon.is_some()));
     place(&mut multi, &mixed, 218, 196);
     place(&mut row, &mixed, 478, 24);
     row.save_png(dir.join("chat-strip.png")).unwrap();
@@ -239,7 +264,7 @@ fn render_docs() {
     chats.sync_chats(vec![done(1), done(2), done(3)], now);
     place(
         &mut multi,
-        &draw(&chats, chats.mode(now, icon.is_some())),
+        &draw(&chats, chats.activity_mode(now, icon.is_some())),
         218,
         274,
     );
@@ -250,6 +275,153 @@ fn render_docs() {
         place(&mut details, &draw(&hub, Mode::Panel(Page::Detail)), x, 32);
     }
     details.save_png(dir.join("details.png")).unwrap();
+}
+
+#[test]
+#[ignore = "renders simultaneous clocks and their controls with fixed sample data"]
+fn render_timers() {
+    let dir = Path::new("target/screenshots");
+    fs::create_dir_all(dir).unwrap();
+    let info = sample_info();
+    let start = Instant::now();
+    let mut cache = TextCache::default();
+    let mut draw = |mode: Mode,
+                    now: Instant,
+                    focus: &Focus,
+                    stopwatch: &Stopwatch,
+                    editor: Option<&Editor>| {
+        let mut hub = Hub::default();
+        hub.set_timer(focus, now);
+        hub.set_stopwatch(stopwatch, now);
+        if matches!(mode, Mode::Clocks { activity: true, .. }) {
+            hub.board.publish(
+                Activity::new("checkout.build", "Checkout UI", Kind::Build).progress(72),
+                now,
+            );
+        }
+        let view = View {
+            hub: &hub,
+            now,
+            chat_icon: None,
+            info: &info,
+            track: None,
+            focus,
+            stopwatch,
+            editor,
+            sound: Some(VolumeState {
+                percent: 48,
+                muted: false,
+            }),
+            feedback: matches!(mode, Mode::Clocks { notice: true, .. }).then_some(
+                Mode::MicBrightness {
+                    muted: true,
+                    percent: 75,
+                },
+            ),
+            pin: false,
+            hover: Button::None,
+            elapsed: 0.94,
+            winter: None,
+        };
+        ui::paint(&mut cache, SCALE, &view, mode, mode.size(), 1.)
+    };
+    let mut focus = Focus::default();
+    let mut watch = Stopwatch::default();
+    let panel = Mode::Panel(Page::Time);
+    let solo = Mode::Clocks {
+        row: Clocks::Stopwatch,
+        activity: false,
+        notice: false,
+    };
+    let both = Mode::Clocks {
+        row: Clocks::Both,
+        activity: false,
+        notice: false,
+    };
+    let with_build = Mode::Clocks {
+        row: Clocks::Both,
+        activity: true,
+        notice: true,
+    };
+    let mut gallery = backdrop(856, 356);
+
+    // Each compact view shows the next step of a single session.
+    watch.toggle(start);
+    let first = start + Duration::from_secs(37);
+    place(
+        &mut gallery,
+        &draw(solo, first, &focus, &watch, None),
+        635,
+        44,
+    );
+    focus.toggle(start + Duration::from_secs(60));
+    let paused = start + Duration::from_millis(162_370);
+    watch.stop(paused);
+    focus.toggle(paused);
+    place(
+        &mut gallery,
+        &draw(both, paused, &focus, &watch, None),
+        635,
+        118,
+    );
+    let resume = paused + Duration::from_secs(60);
+    focus.toggle(resume);
+    watch.toggle(resume);
+    let now = resume + Duration::from_secs(240);
+    focus.tick(now);
+    place(
+        &mut gallery,
+        &draw(panel, now, &focus, &watch, None),
+        228,
+        37,
+    );
+    place(
+        &mut gallery,
+        &draw(with_build, now, &focus, &watch, None),
+        635,
+        192,
+    );
+    gallery.save_png(dir.join("timers.png")).unwrap();
+
+    // Review the editor, the widest labels and a retained stopwatch result.
+    focus.reset();
+    draw(panel, now, &focus, &watch, Some(&Editor::new(18 * 60 + 30)))
+        .save_png(dir.join("timer-editor.png"))
+        .unwrap();
+    focus.set_duration(7200);
+    draw(panel, now, &focus, &Stopwatch::default(), None)
+        .save_png(dir.join("focus-ready.png"))
+        .unwrap();
+    let later = resume + Duration::from_millis(90_064_560);
+    focus.toggle(later - Duration::from_secs(34));
+    focus.toggle(later);
+    let mut checks = backdrop(856, 434);
+    place(
+        &mut checks,
+        &draw(panel, later, &focus, &watch, None),
+        223,
+        32,
+    );
+    place(
+        &mut checks,
+        &draw(both, later, &focus, &watch, None),
+        223,
+        348,
+    );
+    watch.stop(later);
+    place(
+        &mut checks,
+        &draw(panel, later, &focus, &watch, None),
+        633,
+        32,
+    );
+    place(
+        &mut checks,
+        &draw(both, later, &focus, &watch, None),
+        633,
+        348,
+    );
+    checks.save_png(dir.join("timer-checks.png")).unwrap();
 }
 
 // Optional native captures. These are the empty Skydive input field and
@@ -306,7 +478,10 @@ fn sample_compact(
         info: &info,
         track: Some(&crate::media::Track::sample()),
         focus: &Focus::default(),
+        stopwatch: &Stopwatch::default(),
+        editor: None,
         sound: None,
+        feedback: None,
         pin: false,
         hover: Button::None,
         elapsed: 0.,
@@ -329,7 +504,15 @@ fn winter_preserves_clock_labels_and_transient_notifications() {
     scene.tick(now, true, true);
     let wave = scene.frame(now + Duration::from_millis(600), now, false);
     for scale in [1., 1.5, 2.] {
-        for mode in [Mode::Idle, Mode::Charge, Mode::Sound, Mode::Work] {
+        for mode in [
+            Mode::Idle,
+            Mode::Charge,
+            Mode::Sound,
+            Mode::Work,
+            Mode::Brightness(100),
+            Mode::Microphone { muted: true },
+            Mode::Microphone { muted: false },
+        ] {
             let draw = |winter| sample_compact(mode, scale, Some((100, true)), false, winter);
             let normal = draw(None);
             let snow = draw(Some(wave));
@@ -361,42 +544,49 @@ fn compact_snow_stays_clear_of_artwork_text_and_group_badges() {
         logo: false,
     };
     for scale in [1., 1.5, 2.] {
-        for face in [Glance::Chat(chat), Glance::Music, Glance::Timer] {
-            for mode in [face.face(), Mode::Group(face)] {
-                let draw = |winter| sample_compact(mode, scale, None, false, winter);
-                let normal = draw(None);
-                let frozen = draw(Some(scene.frame(start, start, false)));
-                let moving = draw(Some(scene.frame(
-                    start + Duration::from_secs(2),
-                    start,
-                    true,
-                )));
-                assert!(frozen.data() != moving.data());
-                for snow in [frozen, moving] {
-                    let mut bands = [false; 2];
-                    for (idx, (a, b)) in normal
-                        .data()
-                        .chunks_exact(4)
-                        .zip(snow.data().chunks_exact(4))
-                        .enumerate()
-                    {
-                        if a == b {
-                            continue;
-                        }
-                        let x = idx as u32 % normal.width();
-                        let y = idx as u32 / normal.width();
-                        let top = (2. * scale) as u32..(8. * scale) as u32;
-                        let bottom = (32. * scale) as u32..(38. * scale) as u32;
-                        let span =
-                            (44. * scale) as u32..((face.face().size().0 - 18.) * scale) as u32;
-                        assert!(
-                            span.contains(&x) && (top.contains(&y) || bottom.contains(&y)),
-                            "{mode:?} at ({x}, {y})"
-                        );
-                        bands[bottom.contains(&y) as usize] = true;
+        for mode in [
+            Mode::Chat(chat),
+            Mode::Group(Glance::Chat(chat)),
+            Mode::Music,
+            Mode::Group(Glance::Music),
+            COMPACT_FOCUS,
+        ] {
+            let width = match mode {
+                Mode::Group(face) => face.face().size().0,
+                _ => mode.size().0,
+            };
+            let draw = |winter| sample_compact(mode, scale, None, false, winter);
+            let normal = draw(None);
+            let frozen = draw(Some(scene.frame(start, start, false)));
+            let moving = draw(Some(scene.frame(
+                start + Duration::from_secs(2),
+                start,
+                true,
+            )));
+            assert!(frozen.data() != moving.data());
+            for snow in [frozen, moving] {
+                let mut bands = [false; 2];
+                for (idx, (a, b)) in normal
+                    .data()
+                    .chunks_exact(4)
+                    .zip(snow.data().chunks_exact(4))
+                    .enumerate()
+                {
+                    if a == b {
+                        continue;
                     }
-                    assert_eq!(bands, [true, true]);
+                    let x = idx as u32 % normal.width();
+                    let y = idx as u32 / normal.width();
+                    let top = (2. * scale) as u32..(8. * scale) as u32;
+                    let bottom = (32. * scale) as u32..(38. * scale) as u32;
+                    let span = (44. * scale) as u32..((width - 18.) * scale) as u32;
+                    assert!(
+                        span.contains(&x) && (top.contains(&y) || bottom.contains(&y)),
+                        "{mode:?} at ({x}, {y})"
+                    );
+                    bands[bottom.contains(&y) as usize] = true;
                 }
+                assert_eq!(bands, [true, true]);
             }
         }
     }
@@ -422,4 +612,34 @@ fn render_winter() {
         assert_eq!((pix.width(), pix.height()), (688, 152));
         pix.save_png(dir.join(format!("{name}.png"))).unwrap();
     }
+}
+
+#[test]
+#[ignore = "renders the snow buildup at 0, 5, 20 and 45 seconds"]
+fn render_drift() {
+    let dir = Path::new("target/screenshots");
+    fs::create_dir_all(dir).unwrap();
+    let mut image = backdrop(840, 110);
+    for (i, secs) in [0, 5, 20, 45].into_iter().enumerate() {
+        let clock = sample_compact(
+            Mode::Idle,
+            SCALE,
+            Some((86, false)),
+            false,
+            Some(crate::winter::Frame::default()),
+        );
+        let cx = 105 + i as i32 * 210;
+        place(&mut image, &clock, cx, 40);
+        let snow = crate::winter::sample_drift(secs, SCALE);
+        image.draw_pixmap(
+            cx * 2 - snow.width() as i32 / 2,
+            64,
+            snow.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+    rounded(&mut image, 28.);
+    image.save_png(dir.join("snow-drift.png")).unwrap();
 }

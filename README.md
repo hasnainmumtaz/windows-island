@@ -21,9 +21,11 @@
 
 ## Quick start
 
-1. Download the **Windows x64 ZIP** from the [latest release](https://github.com/hasnainmumtaz/windows-island/releases/latest). You need access to this private repository.
+1. Download the **Windows x64 ZIP** from the [latest release](https://github.com/hasnainmumtaz/windows-island/releases/latest). Choose the file ending in `-windows-x64.zip`. The source archives require a local build.
 2. Extract both executables into a writable folder and run **Windows Island.exe**. Keep **island-dev.exe** beside it for terminal integrations.
 3. Click the island or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. Start a focus timer to try it, or open **Activities** to see running work.
+
+**Already using v0.7.0 or earlier?** After the repository becomes public, [upgrade manually once](docs/UPDATES.md#install-a-release-manually). Replace both executables in your existing folder and keep `island-settings.ini`.
 
 The app runs without an installer or background service. It saves preferences alongside the executables. New update packages require a publisher signature. The executables have no Windows Authenticode signature. See [updates and recovery](docs/UPDATES.md).
 
@@ -49,9 +51,33 @@ Drag the compact island to move it. Each screen remembers its own position. Open
 
 Right-click the island or the sunset icon in the system tray for settings. By default, a full-screen app hides only the island on that display.
 
+### Focus timer and stopwatch
+
+Open **Time** to see **Focus** and **Stopwatch** together. Click the countdown to edit minutes and seconds. Type a duration such as `18:30`, use Tab to move between fields, or click the arrows. Press Enter or select the checkmark to save. Esc cancels an edit.
+
+![The Time panel and compact island showing a countdown, stopwatch, build progress, muted microphone and 75% brightness](docs/images/timers.png)
+
+The countdown accepts one second through two hours. Pause it to edit the time remaining. Reset returns to the last duration you set. At zero, the island plays your Windows reminder sound once. To keep the visual alert silent, right-click the island and clear **Ring when focus ends**.
+
+Press play beside **Stopwatch** to start. Both clocks can run together and stay on the compact island above your current activity. Use the play or pause button beside the elapsed time to resume or pause. The square stops the stopwatch and leaves the final time on the island. Press play to continue from that time or the circular arrow to reset and remove it. Click either clock to open **Time**, or the activity below to see **Activities**.
+
+### Microphone and brightness
+
+Mute or unmute the default Windows microphone to see **Mic muted** or **Mic unmuted**. Adjust brightness with your keyboard or the Windows slider to see the new percentage. Changes that overlap appear together. Look below any active clocks on the compact island or in the header of the open panel.
+
+![Compact island showing a muted microphone, an unmuted microphone and screen brightness at 75%](docs/images/feedback.png)
+
+Both indicators are on by default. Right-click the island to turn off **Show microphone mute changes** or **Show brightness changes** independently. The island reads the system mute flag without recording audio. App-only mute buttons and monitor controls that don't tell Windows about a change won't trigger an indicator.
+
 ### Winter scene
 
-From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. A few snowflakes also appear along the edges of compact media, ChatGPT and focus views. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
+<img src="docs/images/winter-full.png" width="344" alt="Winter clock with the snowman and a green charging battery">
+
+From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. Over 45 seconds, small patches of snow join into a ridge along the top of each island. The snow follows the island when you drag it or switch activities. It pauses while the island is hidden or attached to Skydive.
+
+![Snow building up on the clock after 0, 5, 20 and 45 seconds, from left to right.](docs/images/snow-drift.png)
+
+Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning the scene off clears the snow. With **Animation effects** off in Windows, the snow is already settled and the scene stays still.
 
 ### Skydive
 
@@ -98,7 +124,7 @@ The [Rust SDK](docs/DEVELOPERS.md#publish-from-another-rust-project) lets your t
 
 ## Updates and privacy
 
-- **Updates** use your existing [GitHub CLI](https://cli.github.com/) sign-in. Check the installed version in the tray menu. See [setup and recovery](docs/UPDATES.md) for automatic updates, verification and rollback.
+- **Updates** on v0.8.0 and later check public releases without a GitHub sign-in. The updater can use an existing GitHub CLI sign-in if anonymous access fails. Check your version in the tray menu. See [updates and recovery](docs/UPDATES.md) for verification and rollback.
 - **ChatGPT and Skydive** provide window or control metadata. Windows Island does not read your messages, capture the screen or start the microphone. [Skydive's own permissions](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still apply.
 - **Developer activity** travels through local Windows messages. Keep sensitive data out of activity labels. Turn off **Accept developer activities** to stop receiving them.
 

@@ -9,7 +9,14 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW,
+            DataExchange::COPYDATASTRUCT,
+            LibraryLoader::GetModuleHandleW,
+            Power::{
+                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
+                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+            },
+            SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+            Threading::CreateMutexW,
         },
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -18,8 +25,10 @@ use windows::{
 // The primary is the only SDK endpoint, hotkey owner, timer and tray host.
 const CLASS: PCWSTR = w!("WindowsIsland.Rust.Overlay.1");
 const MIRROR: PCWSTR = w!("WindowsIsland.Rust.Mirror.1");
+const SNOW: PCWSTR = w!("WindowsIsland.Rust.Snow.1");
 pub const RAISE: u32 = WM_APP + 2;
 pub const ACTIVITY: u32 = WM_APP + 3;
+pub const BRIGHTNESS: u32 = WM_APP + 4;
 use island_sdk::{wire, Activity};
 #[derive(Clone, Copy)]
 pub struct Event {
@@ -43,6 +52,49 @@ pub fn accept(enable: bool) {
 }
 pub fn drain() -> Vec<Activity> {
     INBOX.with(|q| q.take())
+}
+
+// The power manager supplies a DWORD percentage, including the current
+// value on registration. Only post the value, never the callback's pointer.
+unsafe extern "system" fn brightness_changed(
+    context: *const std::ffi::c_void,
+    event: u32,
+    data: *const std::ffi::c_void,
+) -> u32 {
+    if event == PBT_POWERSETTINGCHANGE && !data.is_null() {
+        let setting = data.cast::<POWERBROADCAST_SETTING>();
+        if (*setting).PowerSetting == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
+            && (*setting).DataLength == size_of::<u32>() as u32
+        {
+            let percent = std::ptr::addr_of!((*setting).Data)
+                .cast::<u32>()
+                .read_unaligned();
+            let _ = PostMessageW(
+                HWND(context.cast_mut()),
+                BRIGHTNESS,
+                WPARAM(percent as usize),
+                LPARAM(0),
+            );
+        }
+    }
+    0
+}
+
+fn watch_brightness(hwnd: HWND) -> Option<HPOWERNOTIFY> {
+    let mut recipient = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(brightness_changed),
+        Context: hwnd.0,
+    };
+    let mut handle = std::ptr::null_mut();
+    let status = unsafe {
+        PowerSettingRegisterNotification(
+            &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE(std::ptr::from_mut(&mut recipient).cast()),
+            &mut handle,
+        )
+    };
+    status.is_ok().then_some(HPOWERNOTIFY(handle as isize))
 }
 
 // WM_COPYDATA is synchronous. Decode the bounded copy while it is valid,
@@ -88,6 +140,42 @@ mod inbox_tests {
     }
 
     #[test]
+    #[ignore = "requires a display that reports Windows brightness"]
+    fn native_brightness_posts_the_initial_percentage() {
+        // Receive the initial reading on a private message-only window without
+        // changing the user's display or interacting with a running island.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let handle = watch_brightness(hwnd).expect("brightness subscription");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut msg = MSG::default();
+            while !PeekMessageW(&mut msg, hwnd, BRIGHTNESS, BRIGHTNESS, PM_REMOVE).as_bool()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            PowerSettingUnregisterNotification(handle).ok().unwrap();
+            DestroyWindow(hwnd).unwrap();
+            assert_eq!(msg.message, BRIGHTNESS);
+            assert!(msg.wParam.0 <= 100);
+        }
+    }
+
+    #[test]
     fn disabling_discards_pending_events_and_rejects_new_ones() {
         accept(true);
         assert!(enqueue(job(), || true));
@@ -124,6 +212,35 @@ pub fn hand(enabled: bool) {
     }
 }
 
+/// The overlay normally leaves keyboard focus alone. Only an explicit click
+/// on the time asks for keys, and selecting another app always takes priority.
+pub struct EditFocus {
+    owner: HWND,
+    previous: HWND,
+}
+
+impl EditFocus {
+    pub fn begin(owner: HWND) -> Self {
+        unsafe {
+            let previous = GetForegroundWindow();
+            if SetForegroundWindow(owner).as_bool() {
+                let _ = SetFocus(owner);
+            }
+            Self { owner, previous }
+        }
+    }
+}
+
+impl Drop for EditFocus {
+    fn drop(&mut self) {
+        unsafe {
+            if GetForegroundWindow() == self.owner && IsWindow(self.previous).as_bool() {
+                let _ = SetForegroundWindow(self.previous);
+            }
+        }
+    }
+}
+
 // Destroying a secondary display during hot-plug must never quit the app.
 unsafe extern "system" fn mirror_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
@@ -148,6 +265,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return LRESULT(0);
         }
         WM_TIMER
+        | WM_KEYDOWN
+        | WM_KILLFOCUS
         | WM_CLOSE
         | WM_HOTKEY
         | WM_LBUTTONDOWN
@@ -175,7 +294,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             if msg == WM_POWERBROADCAST {
                 return LRESULT(1);
             }
-            if matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE) {
+            if matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_KILLFOCUS) {
                 return DefWindowProcW(hwnd, msg, w, l);
             }
             return LRESULT(0);
@@ -202,6 +321,15 @@ pub fn events(out: &mut Vec<Event>) -> Result<bool> {
     Ok(true)
 }
 
+unsafe extern "system" fn snow_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_CLOSE | WM_COPYDATA => LRESULT(0),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
 pub struct Window {
     pub hwnd: HWND,
     pub icon: HICON,
@@ -214,6 +342,7 @@ pub struct Window {
     pub height: f32,
     interval: u32,
     dib: Option<Dib>,
+    brightness: Option<HPOWERNOTIFY>,
     lock: Option<HANDLE>,
 }
 
@@ -251,26 +380,67 @@ impl Window {
             if RegisterClassW(&mirror_class) == 0 {
                 return Err(Error::from_win32());
             }
-            Ok(Some(Self::open(instance, icon, Some(lock))?))
+            // The decorative strip skips the event queue, hotkey and SDK endpoint.
+            // Failing to register this optional class must not block startup.
+            let snow_class = WNDCLASSW {
+                lpszClassName: SNOW,
+                lpfnWndProc: Some(snow_proc),
+                ..class
+            };
+            let _ = RegisterClassW(&snow_class);
+            Ok(Some(Self::open(instance, icon, Some(lock), None)?))
         }
     }
 
     pub fn mirror(&self) -> Result<Self> {
-        Self::open(unsafe { GetModuleHandleW(None)? }.into(), self.icon, None)
+        Self::open(
+            unsafe { GetModuleHandleW(None)? }.into(),
+            self.icon,
+            None,
+            None,
+        )
     }
 
-    fn open(instance: HINSTANCE, icon: HICON, lock: Option<HANDLE>) -> Result<Self> {
+    pub fn snow_layer(&self) -> Result<Self> {
+        Self::open(
+            unsafe { GetModuleHandleW(None)? }.into(),
+            self.icon,
+            None,
+            Some(self.hwnd),
+        )
+    }
+
+    fn open(
+        instance: HINSTANCE,
+        icon: HICON,
+        lock: Option<HANDLE>,
+        owner: Option<HWND>,
+    ) -> Result<Self> {
         unsafe {
+            let mut style = WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            let class = if owner.is_some() {
+                // Pass clicks through the entire layered window, including opaque snow.
+                style |= WS_EX_TRANSPARENT;
+                SNOW
+            } else if lock.is_some() {
+                CLASS
+            } else {
+                MIRROR
+            };
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                if lock.is_some() { CLASS } else { MIRROR },
-                w!("Windows Island"),
+                style,
+                class,
+                if owner.is_some() {
+                    w!("")
+                } else {
+                    w!("Windows Island")
+                },
                 WS_POPUP,
                 0,
                 0,
                 1,
                 1,
-                None,
+                owner.unwrap_or_default(),
                 None,
                 instance,
                 None,
@@ -295,6 +465,7 @@ impl Window {
                 scale: 1.,
                 dib: None,
                 interval: 0,
+                brightness: lock.and_then(|_| watch_brightness(hwnd)),
                 lock,
             })
         }
@@ -391,6 +562,9 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
+            if let Some(handle) = self.brightness {
+                let _ = PowerSettingUnregisterNotification(handle);
+            }
             if self.hotkey {
                 let _ = UnregisterHotKey(self.hwnd, 1);
             }
@@ -400,5 +574,78 @@ impl Drop for Window {
                 let _ = CloseHandle(lock);
             }
         }
+    }
+}
+
+#[test]
+fn snow_layer_lifecycle() -> Result<()> {
+    use crate::{draw::TextCache, winter::Drift};
+
+    unsafe {
+        // Process-local classes only. Window::create would signal an installed island.
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let mirror = WNDCLASSW {
+            hInstance: instance,
+            lpszClassName: MIRROR,
+            lpfnWndProc: Some(mirror_proc),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassW(&mirror), 0);
+        assert_ne!(
+            RegisterClassW(&WNDCLASSW {
+                lpszClassName: SNOW,
+                lpfnWndProc: Some(snow_proc),
+                ..mirror
+            }),
+            0
+        );
+        let mut owner = Window::open(instance, HICON::default(), None, None)?;
+        let desk = Desktop::read();
+        let origin = (GetSystemMetrics(SM_XVIRTUALSCREEN) - 1024, desk.top + 48);
+        owner.render(desk, origin, &Pixmap::new(172, 38).unwrap())?;
+        owner.show(true);
+        let mut before = RECT::default();
+        GetWindowRect(owner.hwnd, &mut before)?;
+
+        let mut drift = Drift::default();
+        let mut cache = TextCache::default();
+        let now = std::time::Instant::now();
+        drift.update(&owner, desk, now, false, &mut cache);
+        let snow = GetWindow(owner.hwnd, GW_ENABLEDPOPUP)?;
+        assert_ne!(snow, owner.hwnd);
+        assert_eq!(GetWindow(snow, GW_OWNER)?, owner.hwnd);
+        assert!(IsWindowVisible(snow).as_bool());
+        assert_ne!(GetForegroundWindow(), snow);
+        let flags = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        assert_eq!(GetWindowLongW(snow, GWL_EXSTYLE) as u32 & flags.0, flags.0);
+        let send = |msg| SendMessageW(snow, msg, WPARAM(0), LPARAM(0)).0;
+        assert_eq!(send(WM_NCHITTEST), HTTRANSPARENT as isize);
+        assert_eq!(send(WM_MOUSEACTIVATE), MA_NOACTIVATE as isize);
+        let mut strip = RECT::default();
+        GetWindowRect(snow, &mut strip)?;
+        assert_eq!((strip.left, strip.right), (before.left, before.right));
+        assert!(strip.top < before.top && strip.bottom >= before.top);
+
+        drift.pause();
+        assert!(!IsWindowVisible(snow).as_bool());
+        drift.update(&owner, desk, now, false, &mut cache);
+        assert!(IsWindowVisible(snow).as_bool());
+        let mut after = RECT::default();
+        GetWindowRect(owner.hwnd, &mut after)?;
+        assert_eq!(after, before);
+
+        // A settled bank still follows a drag and an activity width change.
+        let moved = (origin.0 + 60, origin.1 + 45);
+        owner.render(desk, moved, &Pixmap::new(222, 40).unwrap())?;
+        drift.update(&owner, desk, now, false, &mut cache);
+        GetWindowRect(snow, &mut strip)?;
+        GetWindowRect(owner.hwnd, &mut after)?;
+        assert_eq!((strip.left, strip.right), (after.left, after.right));
+        assert!(strip.top < after.top && strip.bottom >= after.top);
+        drop(drift);
+        assert!(!IsWindow(snow).as_bool());
+        drop(owner);
+        UnregisterClassW(SNOW, instance)?;
+        UnregisterClassW(MIRROR, instance)
     }
 }

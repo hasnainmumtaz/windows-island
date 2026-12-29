@@ -2,13 +2,15 @@
 use crate::{
     chat::{Reply, Status},
     media::Track,
-    model::{ChatBadge, Focus, Glance, Mode, Phase},
+    model::{ChatBadge, Clocks, Focus, Glance, Mode, Phase},
+    stopwatch::Stopwatch,
 };
 use island_core::{Activity, Board, Entry, Key, Kind, State};
 use std::time::Instant;
 
 pub const MUSIC: Key = Key::Local("media");
 pub const TIMER: Key = Key::Local("focus");
+pub const STOPWATCH: Key = Key::Local("stopwatch");
 pub const ROWS: usize = 4;
 
 pub fn chat_key(id: u64) -> Key {
@@ -97,6 +99,19 @@ impl Hub {
             now,
         );
     }
+    pub fn set_stopwatch(&mut self, watch: &Stopwatch, now: Instant) {
+        // Stopping freezes the reading. Only Reset removes it from the board,
+        // so Clear done and the expiry of completed activities leave it alone.
+        if watch.is_visible() {
+            self.board.local(
+                "stopwatch",
+                Activity::new("stopwatch", "Stopwatch", Kind::Task),
+                now,
+            );
+        } else {
+            self.board.remove(&STOPWATCH);
+        }
+    }
     pub fn set_music(&mut self, track: Option<&Track>, now: Instant) {
         if let Some(t) = track {
             self.board.local(
@@ -123,13 +138,23 @@ impl Hub {
         self.selected.as_ref().and_then(|k| self.board.get(k))
     }
 
-    pub fn mode(&self, now: Instant, logo: bool) -> Mode {
-        let lead = self.board.lead(now);
-        let face = match lead.map(|e| &e.key) {
+    // Clocks have their own space on the island, separate from the
+    // neighboring activity and its +N badge.
+    pub fn activity_count(&self) -> usize {
+        self.board.len()
+            - usize::from(self.board.get(&TIMER).is_some())
+            - usize::from(self.board.get(&STOPWATCH).is_some())
+    }
+
+    pub fn activity_lead(&self, now: Instant) -> Option<&Entry> {
+        self.board
+            .lead_where(now, |e| !matches!(e.key, TIMER | STOPWATCH))
+    }
+
+    pub fn activity_mode(&self, now: Instant, logo: bool) -> Mode {
+        let face = match self.activity_lead(now).map(|e| &e.key) {
             None => Glance::Idle,
             Some(key) if is_chat(key) => self.badge(logo).map(Glance::Chat).unwrap_or(Glance::Idle),
-            Some(&TIMER) => Glance::Timer,
-            Some(&MUSIC) if self.board.get(&TIMER).is_some_and(|e| !e.finished()) => Glance::Timer,
             Some(&MUSIC) => Glance::Music,
             Some(_) => Glance::Work,
         };
@@ -138,10 +163,26 @@ impl Hub {
             Glance::Idle => 0,
             _ => 1,
         };
-        if self.board.len() > represented {
+        if self.activity_count() > represented {
             Mode::Group(face)
         } else {
             face.face()
+        }
+    }
+
+    pub fn mode(&self, now: Instant, logo: bool) -> Mode {
+        let focus = self.board.get(&TIMER).is_some_and(|e| e.eligible(now));
+        let watch = self.board.get(&STOPWATCH).is_some();
+        let row = match (focus, watch) {
+            (true, true) => Clocks::Both,
+            (true, false) => Clocks::Focus,
+            (false, true) => Clocks::Stopwatch,
+            (false, false) => return self.activity_mode(now, logo),
+        };
+        Mode::Clocks {
+            row,
+            activity: self.activity_count() > 0,
+            notice: false,
         }
     }
 }
@@ -155,6 +196,122 @@ mod tests {
     }
     fn done(id: u64) -> Status {
         Status::sample(id, Reply::Finished)
+    }
+
+    fn clocks(row: Clocks, activity: bool) -> Mode {
+        Mode::Clocks {
+            row,
+            activity,
+            notice: false,
+        }
+    }
+
+    #[test]
+    fn stopped_reading_survives_clearing_and_expiry_until_reset() {
+        let now = Instant::now();
+        let mut hub = Hub::default();
+        let mut watch = Stopwatch::default();
+        for (seconds, phase) in [(0, Phase::Running), (15, Phase::Paused)] {
+            let at = now + Duration::from_secs(seconds);
+            watch.toggle(at);
+            hub.set_stopwatch(&watch, at);
+            assert_eq!(watch.phase(), phase);
+            assert_eq!(hub.mode(at, false), clocks(Clocks::Stopwatch, false));
+        }
+        let stop = now + Duration::from_secs(30);
+        watch.stop(stop);
+        hub.set_stopwatch(&watch, stop);
+        assert!(!hub.board.get(&STOPWATCH).unwrap().dismissible());
+        hub.board.clear_completed();
+        let later = now + Duration::from_secs(86400);
+        hub.normalize(later);
+        assert_eq!(hub.mode(later, false), clocks(Clocks::Stopwatch, false));
+        assert_eq!(watch.time(later), "00:15");
+        watch.toggle(later);
+        hub.set_stopwatch(&watch, later);
+        assert_eq!(watch.time(later + Duration::from_secs(1)), "00:16");
+        assert_eq!(hub.mode(later, false), clocks(Clocks::Stopwatch, false));
+        watch.reset();
+        hub.set_stopwatch(&watch, later);
+        assert_eq!(hub.mode(later, false), Mode::Idle);
+    }
+
+    #[test]
+    fn both_clocks_leave_the_activity_slot_free_for_media() {
+        let now = Instant::now();
+        let mut hub = Hub::default();
+        let mut watch = Stopwatch::default();
+        let mut timer = Focus::default();
+        watch.toggle(now);
+        hub.set_stopwatch(&watch, now);
+        assert_eq!(hub.activity_mode(now, false), Mode::Idle);
+        timer.toggle(now);
+        hub.set_timer(&timer, now);
+        assert_eq!(hub.activity_count(), 0);
+        assert_eq!(hub.mode(now, false), clocks(Clocks::Both, false));
+        assert_eq!(hub.activity_mode(now, false), Mode::Idle);
+        hub.set_music(Some(&Track::sample()), now);
+        assert_eq!(hub.mode(now, false), clocks(Clocks::Both, true));
+        assert_eq!(hub.activity_mode(now, false), Mode::Music);
+        watch.toggle(now);
+        hub.set_stopwatch(&watch, now);
+        assert_eq!(hub.activity_count(), 1);
+        assert_eq!(hub.activity_mode(now, false), Mode::Music);
+        assert!(!hub.board.get(&STOPWATCH).unwrap().dismissible());
+        assert_eq!(hub.mode(now, false), clocks(Clocks::Both, true));
+        watch.stop(now);
+        hub.set_stopwatch(&watch, now);
+        assert!(hub.board.get(&STOPWATCH).is_some());
+        assert_eq!(hub.mode(now, false), clocks(Clocks::Both, true));
+        assert_eq!(hub.activity_mode(now, false), Mode::Music);
+        watch.reset();
+        hub.set_stopwatch(&watch, now);
+        assert!(hub.board.get(&STOPWATCH).is_none());
+        assert_eq!(hub.mode(now, false), clocks(Clocks::Focus, true));
+        assert_eq!(hub.activity_mode(now, false), Mode::Music);
+    }
+
+    #[test]
+    fn activity_slot_keeps_chats_and_work_visible_alongside_both_clocks() {
+        let now = Instant::now();
+        let mut hub = Hub::default();
+        let mut watch = Stopwatch::default();
+        watch.toggle(now);
+        hub.set_stopwatch(&watch, now);
+        let mut timer = Focus::default();
+        timer.set_duration(1);
+        timer.toggle(now);
+        hub.set_timer(&timer, now);
+        hub.sync_chats(vec![active(1), active(2)], now);
+        let chat = hub.badge(true).unwrap();
+        assert_eq!(hub.activity_mode(now, true), Mode::Chat(chat));
+        let build = Activity::new("compile", "Build", Kind::Build);
+        hub.board.publish(build.clone(), now);
+        let later = now + Duration::from_secs(1);
+        assert!(timer.tick(later));
+        hub.set_timer(&timer, later);
+        assert_eq!(hub.board.lead(later).unwrap().key, TIMER);
+        assert_eq!(hub.activity_count(), 3);
+        assert_eq!(
+            hub.activity_mode(later, true),
+            Mode::Group(Glance::Chat(chat))
+        );
+        hub.board.publish(build.state(State::Failed), later);
+        assert_eq!(hub.mode(later, true), clocks(Clocks::Both, true));
+        assert_eq!(hub.activity_lead(later).unwrap().event.state, State::Failed);
+        assert_eq!(hub.activity_mode(later, true), Mode::Group(Glance::Work));
+        let expired = later + Duration::from_secs(10);
+        assert_eq!(hub.mode(expired, true), clocks(Clocks::Stopwatch, true));
+        assert_eq!(
+            hub.activity_mode(expired, true),
+            Mode::Group(Glance::Chat(chat))
+        );
+        watch.stop(expired);
+        hub.set_stopwatch(&watch, expired);
+        assert_eq!(hub.mode(expired, true), clocks(Clocks::Stopwatch, true));
+        watch.reset();
+        hub.set_stopwatch(&watch, expired);
+        assert_eq!(hub.mode(expired, true), Mode::Group(Glance::Chat(chat)));
     }
 
     #[test]
