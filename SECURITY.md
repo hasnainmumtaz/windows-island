@@ -4,7 +4,7 @@
 
 If a problem could expose private data, let another app perform an unexpected action or affect the integrity of an update, contact the project maintainer [@hasnainmumtaz](https://github.com/hasnainmumtaz) through an existing private channel.
 
-If you do not have a private channel, ask the person who shared the repository with you for an introduction. If Issues is available, you can also open a blank issue titled **Request a private contact channel** to ask the maintainer how to get in touch. Leave out all details of the report. Other people with repository access can read issues and pull requests.
+If you need a private channel, ask a project contact for an introduction. If Issues is available, you can also open a blank issue titled **Request a private contact channel**. Leave out all details of the report. Anyone can read issues and pull requests on a public repository.
 
 ## What to share in private
 

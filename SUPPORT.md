@@ -10,11 +10,13 @@
 | Connect a build, test or local server | [Developer guide](https://windowsisland.vercel.app/developers) · [Rust SDK](docs/DEVELOPERS.md) |
 | Check an update or recover a previous version | [Updates and recovery](docs/UPDATES.md) |
 
-The app repository and release downloads are private. If you need access, contact the person who invited you. The [project website](https://windowsisland.vercel.app) also has a [privacy notice](https://windowsisland.vercel.app/privacy) and [terms](https://windowsisland.vercel.app/terms).
+Download the [latest Windows x64 release](https://github.com/hasnainmumtaz/windows-island/releases/latest). If you still have v0.7.0 or earlier after the repository becomes public, [upgrade manually once](docs/UPDATES.md#install-a-release-manually) and keep your settings file.
+
+The [project website](https://windowsisland.vercel.app) also has a [privacy notice](https://windowsisland.vercel.app/privacy) and [terms](https://windowsisland.vercel.app/terms).
 
 ## Report a bug or suggest a feature
 
-If Issues is enabled, search for an existing report first. Open a bug report with the version shown in the tray menu, the Windows build, steps to reproduce and the result you expected. For a feature request, describe the task and what would make it easier. If Issues is unavailable, share your feedback with [@hasnainmumtaz](https://github.com/hasnainmumtaz) through your existing project contact.
+If Issues is enabled, [search for an existing report](https://github.com/hasnainmumtaz/windows-island/issues) first. Open a bug report with the version shown in the tray menu, the Windows build, steps to reproduce and the result you expected. For a feature request, describe the task and what would make it easier. If Issues is unavailable, share your feedback with [@hasnainmumtaz](https://github.com/hasnainmumtaz) through your existing project contact.
 
 Use sample data. Crop screenshots to the affected control and remove messages, usernames, private paths, credentials and internal URLs. Never attach your full settings file or terminal history.
 

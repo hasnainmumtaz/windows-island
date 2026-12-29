@@ -70,7 +70,7 @@ fn prepare(
     let pkg = github::download(&asset)?;
     let binaries = archive::verify(&pkg)?;
     let staged = install::stage(&root, pkg.version, &binaries)?;
-    // Recheck the private repo, asset id, stable version, digest and length
+    // Recheck the pinned repo, asset id, stable version, digest and length
     // after all slow downloads and writes. A replacement starts over.
     let current = refresh()?;
     if current.as_ref() != Some(&asset) {

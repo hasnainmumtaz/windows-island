@@ -520,8 +520,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads the current private release without installing or executing it"]
-    fn private_package() {
+    #[ignore = "downloads the current published release without installing or executing it"]
+    fn published_package() {
         let pkg = crate::update::github::fetch(Version(0, 0, 0))
             .unwrap()
             .unwrap();
@@ -533,9 +533,6 @@ mod tests {
             Some(pkg.version)
         );
         assert!(stage(root.path(), Version(0, 0, 0), &pair).is_err());
-        println!(
-            "Verified private release v{} and both executables",
-            pkg.version
-        );
+        println!("Verified release v{} and both executables", pkg.version);
     }
 }

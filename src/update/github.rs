@@ -1,4 +1,4 @@
-//! Fetch one stable Windows release using the signed-in GitHub CLI.
+//! Fetch one stable Windows release anonymously or via the signed-in GitHub CLI.
 //! Keep transport and metadata checks here. The installer verifies the digest.
 use super::Version;
 use serde_json::Value;
@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     io::Read,
     os::windows::{ffi::OsStringExt, process::CommandExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -14,14 +14,14 @@ use std::{
 };
 use windows::Win32::{
     System::{Com::CoTaskMemFree, Threading::CREATE_NO_WINDOW},
-    UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_System, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
 };
 
 const REPO: &str = "hasnainmumtaz/windows-island";
 const REPO_ID: u64 = 1_514_576_017;
 const MAX_ZIP: u64 = 16 * 1024 * 1024;
-const NO_CLI: &str = "Install GitHub CLI in Program Files";
-const NO_ACCESS: &str = "Check network and gh auth status";
+const NO_CLI: &str = "GitHub unavailable. Check network or GitHub CLI";
+const NO_ACCESS: &str = "Could not reach GitHub. Check network or sign-in";
 const INVALID: &str = "Invalid release metadata";
 const TIMEOUT: &str = "GitHub request timed out";
 
@@ -38,33 +38,78 @@ pub(super) struct Asset {
     size: u64,
     digest: String,
     signature_id: u64,
+    access: Access,
 }
 
 // No executable search in the working directory, user PATH or release archive.
-fn cli_dir() -> Result<PathBuf, &'static str> {
+fn tool_dir(access: Access) -> Result<PathBuf, &'static str> {
     // SAFETY: Shell allocates a NUL-terminated path. Copy it before freeing it.
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
-            .map_err(|_| NO_CLI)?;
+        let folder = match access {
+            Access::Public => FOLDERID_System,
+            Access::SignedIn => FOLDERID_ProgramFiles,
+        };
+        let path = SHGetKnownFolderPath(&folder, KF_FLAG_DEFAULT, None).map_err(|_| NO_CLI)?;
         let base = OsString::from_wide(path.as_wide());
         CoTaskMemFree(Some(path.0.cast()));
-        Ok(PathBuf::from(base).join("GitHub CLI"))
+        let base = PathBuf::from(base);
+        Ok(match access {
+            Access::Public => base,
+            Access::SignedIn => base.join("GitHub CLI"),
+        })
     }
 }
 
-fn api(dir: &Path, endpoint: &str, binary_size: Option<u64>) -> Result<Vec<u8>, &'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    Public,
+    SignedIn,
+}
+
+fn api(access: Access, endpoint: &str, binary_size: Option<u64>) -> Result<Vec<u8>, &'static str> {
     let accept = if binary_size.is_some() {
         "Accept: application/octet-stream"
     } else {
         "Accept: application/vnd.github+json"
     };
-    let mut child = Command::new(dir.join("gh.exe"))
+    let dir = tool_dir(access)?;
+    let mut cmd = match access {
+        Access::Public => {
+            let mut curl = Command::new(dir.join("curl.exe"));
+            // Disable user config before all other flags. Only use HTTPS,
+            // including the redirect to GitHub's asset storage.
+            curl.args([
+                "--disable",
+                "--fail",
+                "--silent",
+                "--location",
+                "--max-redirs",
+                "4",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--user-agent",
+                "Windows-Island-Updater",
+                "--header",
+                accept,
+                "--url",
+            ])
+            .arg(format!("https://api.github.com/{endpoint}"));
+            curl
+        }
+        Access::SignedIn => {
+            let mut gh = Command::new(dir.join("gh.exe"));
+            gh.args(["api", "--hostname", "github.com", "-H", accept, endpoint])
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GH_NO_UPDATE_NOTIFIER", "1")
+                .env_remove("GH_FORCE_TTY")
+                .env_remove("GH_DEBUG");
+            gh
+        }
+    };
+    let mut child = cmd
         .current_dir(dir)
-        .args(["api", "--hostname", "github.com", "-H", accept, endpoint])
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env_remove("GH_FORCE_TTY")
-        .env_remove("GH_DEBUG")
         .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -114,11 +159,31 @@ fn api(dir: &Path, endpoint: &str, binary_size: Option<u64>) -> Result<Vec<u8>, 
     result
 }
 
-fn trusted_repo(repo: &Value) -> bool {
-    repo["id"] == REPO_ID && repo["full_name"] == REPO && repo["private"] == true
+fn repository(
+    mut request: impl FnMut(Access) -> Result<Vec<u8>, &'static str>,
+) -> Result<Access, &'static str> {
+    // A private repository is hidden from anonymous requests. Retry only a
+    // transport failure. Never retry a malformed or mismatched identity.
+    let (access, body) = match request(Access::Public) {
+        Ok(data) => (Access::Public, data),
+        Err(NO_ACCESS | NO_CLI) => (Access::SignedIn, request(Access::SignedIn)?),
+        Err(error) => return Err(error),
+    };
+    let repo: Value = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+    if repo["id"] != REPO_ID
+        || repo["full_name"] != REPO
+        || (repo["private"].as_bool().ok_or(INVALID)? && access != Access::SignedIn)
+    {
+        return Err("Unexpected GitHub repository");
+    }
+    Ok(access)
 }
 
-fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static str> {
+fn select(
+    release: &Value,
+    current: Version,
+    access: Access,
+) -> Result<Option<Asset>, &'static str> {
     if release["draft"].as_bool().ok_or(INVALID)?
         || release["prerelease"].as_bool().ok_or(INVALID)?
     {
@@ -177,6 +242,7 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
         return Err(INVALID);
     }
     Ok(Some(Asset {
+        access,
         signature_id,
         version,
         id,
@@ -186,25 +252,23 @@ fn select(release: &Value, current: Version) -> Result<Option<Asset>, &'static s
 }
 
 pub(super) fn latest(current: Version) -> Result<Option<Asset>, &'static str> {
-    let dir = cli_dir()?;
-    let json = |suffix: &str| -> Result<Value, &'static str> {
-        let data = api(&dir, &format!("repos/{REPO}{suffix}"), None)?;
-        serde_json::from_slice(&data).map_err(|_| INVALID)
-    };
-    if !trusted_repo(&json("")?) {
-        return Err("Unexpected GitHub repository");
-    }
-    select(&json("/releases/latest")?, current)
+    let repo = format!("repos/{REPO}");
+    let access = repository(|via| api(via, &repo, None))?;
+    let bytes = api(access, &format!("{repo}/releases/latest"), None)?;
+    select(
+        &serde_json::from_slice(&bytes).map_err(|_| INVALID)?,
+        current,
+        access,
+    )
 }
 
 pub(super) fn download(asset: &Asset) -> Result<Package, &'static str> {
-    let dir = cli_dir()?;
     // Never use a publisher-supplied download URL or any tag as an argument.
     let signed = format!("repos/{REPO}/releases/assets/{}", asset.signature_id);
-    let signature = api(&dir, &signed, Some(super::signature::SIZE))?;
+    let signature = api(asset.access, &signed, Some(super::signature::SIZE))?;
     super::signature::verify(asset.version, &asset.digest, &signature)?;
     let endpoint = format!("repos/{REPO}/releases/assets/{}", asset.id);
-    let bytes = api(&dir, &endpoint, Some(asset.size))?;
+    let bytes = api(asset.access, &endpoint, Some(asset.size))?;
     Ok(Package {
         version: asset.version,
         bytes,
@@ -241,7 +305,7 @@ mod tests {
     #[test]
     fn changed_release_while_busy_never_downloads_stale_bytes() {
         use super::super::{prepare, Candidate};
-        let asset = select(&release(), OLD).unwrap().unwrap();
+        let asset = select(&release(), OLD, Access::Public).unwrap().unwrap();
         let refresh = |new: Option<Asset>| {
             prepare(PathBuf::new(), asset.clone(), || Ok(new.clone())).unwrap()
         };
@@ -278,7 +342,7 @@ mod tests {
     fn deferred_offer_expires_during_activity() {
         use super::super::{Board, Phase, Updates};
         let mut updates = Updates::new(false);
-        updates.ready = select(&release(), OLD).unwrap();
+        updates.ready = select(&release(), OLD, Access::Public).unwrap();
         updates.next = Instant::now();
         updates.quiet_since = Some(Instant::now());
         assert!(updates
@@ -289,17 +353,63 @@ mod tests {
     }
 
     #[test]
-    fn pins_private_repository_identity() {
-        let repo = json!({"id": REPO_ID, "full_name": REPO, "private": true});
-        assert!(trusted_repo(&repo));
+    fn pinned_repo_survives_publication_and_private_access_needs_sign_in() {
+        let repo = |private| {
+            json!({"id": REPO_ID, "full_name": REPO, "private": private})
+                .to_string()
+                .into_bytes()
+        };
+        assert_eq!(
+            repository(|via| {
+                assert_eq!(via, Access::Public);
+                Ok(repo(false))
+            }),
+            Ok(Access::Public)
+        );
+        assert!(repository(|_| Ok(repo(true))).is_err());
+        for private in [true, false] {
+            assert_eq!(
+                repository(|via| match via {
+                    Access::Public => Err(NO_ACCESS),
+                    Access::SignedIn => Ok(repo(private)),
+                }),
+                Ok(Access::SignedIn)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_mismatched_or_malformed_repository_without_retrying() {
         for (field, value) in [
             ("id", json!(1)),
             ("full_name", json!("other/windows-island")),
-            ("private", json!(false)),
+            ("private", json!("false")),
+            ("private", Value::Null),
         ] {
-            let mut changed = repo.clone();
+            let mut changed = json!({"id": REPO_ID, "full_name": REPO, "private": false});
             changed[field] = value;
-            assert!(!trusted_repo(&changed));
+            for mode in [Access::Public, Access::SignedIn] {
+                let mut calls = 0;
+                assert!(repository(|via| {
+                    calls += 1;
+                    if via == mode {
+                        Ok(changed.to_string().into_bytes())
+                    } else {
+                        Err(NO_ACCESS)
+                    }
+                })
+                .is_err());
+                assert_eq!(calls, if mode == Access::Public { 1 } else { 2 });
+            }
+        }
+        for error in [INVALID, TIMEOUT] {
+            assert_eq!(
+                repository(|via| {
+                    assert_eq!(via, Access::Public);
+                    Err(error)
+                }),
+                Err(error)
+            );
         }
     }
 
@@ -307,10 +417,10 @@ mod tests {
     fn requires_one_distinct_signature_for_the_exact_archive() {
         let mut unsigned = release();
         let signature = unsigned["assets"].as_array_mut().unwrap().pop().unwrap();
-        assert!(select(&unsigned, OLD).is_err());
+        assert!(select(&unsigned, OLD, Access::Public).is_err());
         let mut duplicate = release();
         duplicate["assets"].as_array_mut().unwrap().push(signature);
-        assert!(select(&duplicate, OLD).is_err());
+        assert!(select(&duplicate, OLD, Access::Public).is_err());
         for (key, value) in [
             ("id", json!(0)),
             ("id", json!(42)),
@@ -321,19 +431,19 @@ mod tests {
         ] {
             let mut changed = release();
             changed["assets"][1][key] = value;
-            assert!(select(&changed, OLD).is_err(), "{key}");
+            assert!(select(&changed, OLD, Access::Public).is_err(), "{key}");
         }
     }
 
     #[test]
     fn only_newer_stable_versions() {
         let r = release();
-        let a = select(&r, OLD).unwrap().unwrap();
+        let a = select(&r, OLD, Access::Public).unwrap().unwrap();
         assert_eq!(a.version, Version(0, 3, 10));
         assert_eq!(a.id, 42);
         assert_eq!(a.digest, "ba".repeat(32));
         for current in [a.version, Version(1, 0, 0)] {
-            assert!(select(&r, current).unwrap().is_none());
+            assert!(select(&r, current, Access::Public).unwrap().is_none());
         }
         for (key, value) in [
             ("prerelease", json!(true)),
@@ -343,7 +453,7 @@ mod tests {
         ] {
             let mut changed = r.clone();
             changed[key] = value;
-            assert!(select(&changed, OLD).unwrap().is_none());
+            assert!(select(&changed, OLD, Access::Public).unwrap().is_none());
         }
     }
 
@@ -352,7 +462,7 @@ mod tests {
         let mut duplicate = release();
         let copy = duplicate["assets"][0].clone();
         duplicate["assets"].as_array_mut().unwrap().push(copy);
-        assert!(select(&duplicate, OLD).is_err());
+        assert!(select(&duplicate, OLD, Access::Public).is_err());
         for (key, value) in [
             ("name", json!("other.zip")),
             ("state", json!("open")),
@@ -366,14 +476,21 @@ mod tests {
         ] {
             let mut r = release();
             r["assets"][0][key] = value;
-            assert!(select(&r, OLD).is_err(), "{key}");
+            assert!(select(&r, OLD, Access::Public).is_err(), "{key}");
         }
     }
 
     #[test]
-    #[ignore = "requires signed-in GitHub CLI with private repo access"]
-    fn private_download() {
-        let package = fetch(Version(0, 0, 0)).unwrap().expect("published release");
+    #[ignore = "requires access to the published release"]
+    fn public_or_private_download() {
+        let offer = latest(Version(0, 0, 0))
+            .unwrap()
+            .expect("published release");
+        println!("Release source: {:?}", offer.access);
+        if std::env::var_os("ISLAND_EXPECT_PUBLIC").is_some() {
+            assert_eq!(offer.access, Access::Public);
+        }
+        let package = download(&offer).unwrap();
         assert!(package.bytes.starts_with(b"PK\x03\x04"));
         assert_eq!(package.digest.len(), 64);
     }
