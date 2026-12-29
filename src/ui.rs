@@ -92,6 +92,11 @@ pub fn paint(
 }
 
 fn compact(c: &mut Canvas, v: &View, mode: Mode) {
+    if matches!(mode, Mode::Music | Mode::Chat(_) | Mode::Timer) {
+        if let Some(winter) = v.winter {
+            winter.margins(c, mode.size().0);
+        }
+    }
     match mode {
         Mode::Work => crate::board_ui::work(c, v),
         Mode::Group(g) => {

@@ -47,6 +47,20 @@ pub struct Track {
 }
 
 impl Track {
+    #[cfg(test)]
+    pub fn sample() -> Self {
+        Self {
+            title: "Morning playlist".into(),
+            artist: "Sample".into(),
+            playing: true,
+            cover: None,
+            position: 20.,
+            duration: 120.,
+            sampled: Instant::now(),
+            rate: 0.,
+        }
+    }
+
     pub fn position_now(&self) -> f64 {
         (self.position + self.sampled.elapsed().as_secs_f64() * self.rate).clamp(0.0, self.duration)
     }

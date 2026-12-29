@@ -285,7 +285,7 @@ fn skydive_gallery() {
     gallery.save_png(dir.join("skydive.png")).unwrap();
 }
 
-fn sample_clock(
+fn sample_compact(
     mode: Mode,
     scale: f32,
     battery: Option<(u8, bool)>,
@@ -304,7 +304,7 @@ fn sample_clock(
         now: Instant::now(),
         chat_icon: None,
         info: &info,
-        track: None,
+        track: Some(&crate::media::Track::sample()),
         focus: &Focus::default(),
         sound: None,
         pin: false,
@@ -323,14 +323,14 @@ fn sample_clock(
 }
 
 #[test]
-fn winter_changes_only_the_idle_icon_and_margins() {
+fn winter_preserves_clock_labels_and_transient_notifications() {
     let now = Instant::now();
     let mut scene = crate::winter::Scene::default();
     scene.tick(now, true, true);
-    let wave = scene.frame(now + Duration::from_millis(600), now);
+    let wave = scene.frame(now + Duration::from_millis(600), now, false);
     for scale in [1., 1.5, 2.] {
-        for mode in [Mode::Idle, Mode::Charge, Mode::Timer] {
-            let draw = |winter| sample_clock(mode, scale, Some((100, true)), false, winter);
+        for mode in [Mode::Idle, Mode::Charge, Mode::Sound, Mode::Work] {
+            let draw = |winter| sample_compact(mode, scale, Some((100, true)), false, winter);
             let normal = draw(None);
             let snow = draw(Some(wave));
             if mode != Mode::Idle {
@@ -351,6 +351,58 @@ fn winter_changes_only_the_idle_icon_and_margins() {
 }
 
 #[test]
+fn compact_snow_stays_clear_of_artwork_text_and_group_badges() {
+    use crate::model::{ChatBadge, Glance};
+    let start = Instant::now();
+    let scene = crate::winter::Scene::default();
+    let chat = ChatBadge {
+        active: 1,
+        done: 0,
+        logo: false,
+    };
+    for scale in [1., 1.5, 2.] {
+        for face in [Glance::Chat(chat), Glance::Music, Glance::Timer] {
+            for mode in [face.face(), Mode::Group(face)] {
+                let draw = |winter| sample_compact(mode, scale, None, false, winter);
+                let normal = draw(None);
+                let frozen = draw(Some(scene.frame(start, start, false)));
+                let moving = draw(Some(scene.frame(
+                    start + Duration::from_secs(2),
+                    start,
+                    true,
+                )));
+                assert!(frozen.data() != moving.data());
+                for snow in [frozen, moving] {
+                    let mut bands = [false; 2];
+                    for (idx, (a, b)) in normal
+                        .data()
+                        .chunks_exact(4)
+                        .zip(snow.data().chunks_exact(4))
+                        .enumerate()
+                    {
+                        if a == b {
+                            continue;
+                        }
+                        let x = idx as u32 % normal.width();
+                        let y = idx as u32 / normal.width();
+                        let top = (2. * scale) as u32..(8. * scale) as u32;
+                        let bottom = (32. * scale) as u32..(38. * scale) as u32;
+                        let span =
+                            (44. * scale) as u32..((face.face().size().0 - 18.) * scale) as u32;
+                        assert!(
+                            span.contains(&x) && (top.contains(&y) || bottom.contains(&y)),
+                            "{mode:?} at ({x}, {y})"
+                        );
+                        bands[bottom.contains(&y) as usize] = true;
+                    }
+                    assert_eq!(bands, [true, true]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "renders standalone winter clocks"]
 fn render_winter() {
     let dir = Path::new("target/screenshots");
@@ -360,7 +412,7 @@ fn render_winter() {
         ("winter-full", Some((100, true))),
         ("winter-blank", None),
     ] {
-        let pix = sample_clock(
+        let pix = sample_compact(
             Mode::Idle,
             4.,
             battery,

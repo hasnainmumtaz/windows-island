@@ -1044,7 +1044,17 @@ impl App {
                 pin: self.prefs.pinned,
                 hover,
                 elapsed: now.saturating_duration_since(self.started).as_secs_f32(),
-                winter: winter.then(|| screen.winter.frame(now, self.started)),
+                winter: winter.then(|| {
+                    // Activity snow samples existing waveform, shimmer or focus
+                    // clock updates and never schedules a frame of its own.
+                    let running_timer = matches!(mode, Mode::Timer | Mode::Group(Glance::Timer))
+                        && self.focus.phase == Phase::Running;
+                    screen.winter.frame(
+                        now,
+                        self.started,
+                        self.animate_winter && (wave || running_timer),
+                    )
+                }),
             };
             let (shown, opacity) = if t < 0.22 {
                 (screen.motion.from, 1. - t / 0.22)

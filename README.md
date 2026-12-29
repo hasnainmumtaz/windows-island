@@ -51,7 +51,7 @@ Right-click the island or the sunset icon in the system tray for settings. By de
 
 ### Winter scene
 
-From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
+From December through February, a snowman replaces the sun on the idle clock. Hover over the clock for a wave. A few snowflakes also appear along the edges of compact media, ChatGPT and focus views. Right-click the island or its tray icon and choose **Winter scene** to switch between **Automatic**, **Always on** and **Off**. Turning off **Animation effects** in Windows keeps the snowman and flakes still.
 
 ### Skydive
 

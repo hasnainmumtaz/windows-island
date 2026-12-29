@@ -1,4 +1,4 @@
-//! Optional decoration for the standalone idle clock. It uses the existing
+//! Optional decoration for compact islands. It uses the existing
 //! window timer and hover hit map. Hidden or static scenes request no frames.
 use crate::draw::Canvas;
 use std::time::Instant;
@@ -67,8 +67,8 @@ impl Scene {
         self.last.map(|now| self.delay(now))
     }
 
-    pub fn frame(&self, now: Instant, started: Instant) -> Frame {
-        let seconds = if self.last.is_some() {
+    pub fn frame(&self, now: Instant, started: Instant, animate_activity: bool) -> Frame {
+        let seconds = if self.last.is_some() || animate_activity {
             now.duration_since(started).as_secs_f32()
         } else {
             0.
@@ -93,6 +93,20 @@ pub struct Frame {
 }
 
 impl Frame {
+    // The 40 px compact views reserve the center for text and the left
+    // edge for the app mark, album cover or dial. Exclude the +N badge.
+    pub fn margins(self, c: &mut Canvas, width: f32) {
+        for i in 0..6 {
+            let top = if i % 2 == 0 { 3. } else { 33. };
+            let i = i as f32;
+            let p = (0.32 + i * 0.618 + self.seconds * (0.19 + i % 3. * 0.044)).fract();
+            let x =
+                46. + (width - 66.) * (i + 0.5) / 6. + 1.2 * (self.seconds * 0.8 + i * 4.).sin();
+            let radius = 0.18 + 0.67 * (p * std::f32::consts::PI).sin();
+            c.dot(x, top + 4. * p, radius, 0x93a7bd);
+        }
+    }
+
     pub fn paint(self, c: &mut Canvas) {
         // Keep the falling snow in the top and bottom margins, clear of
         // the time, date and battery. The short tracks fade at both ends.
@@ -187,13 +201,16 @@ mod tests {
         assert!(!scene.tick(at(20), true, false));
         assert!(scene.tick(at(100), true, true));
         assert_eq!(scene.interval(), Some(50));
-        assert!(scene.frame(at(300), start).wave > 0.);
+        assert!(scene.frame(at(300), start, false).wave > 0.);
         assert!(scene.tick(at(1500), true, true));
-        assert_eq!(scene.frame(at(1500), start).wave, 0.);
+        assert_eq!(scene.frame(at(1500), start, false).wave, 0.);
         assert_eq!(scene.interval(), Some(100));
         assert!(!scene.tick(at(2000), false, true));
         assert_eq!(scene.interval(), None);
-        let still = scene.frame(at(3000), start);
+        let active = scene.frame(at(3000), start, true);
+        assert_eq!(active.seconds, 3.);
+        assert_eq!(scene.interval(), None);
+        let still = scene.frame(at(3000), start, false);
         assert_eq!((still.seconds, still.wave), (0., 0.));
     }
 }
