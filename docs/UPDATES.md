@@ -22,7 +22,7 @@ If a download fails, the current app keeps running. Check your GitHub access and
 
 ## Install a release manually
 
-1. Choose a version in [Releases](https://github.com/hasnainmumtaz/windows-island/releases). Download the x64 ZIP and its matching `.sha256` file. Compare the checksum with `Get-FileHash -Algorithm SHA256 -LiteralPath .\Windows-Island-v0.6.1-windows-x64.zip`, adjusting the filename for your version.
+1. Choose a version in [Releases](https://github.com/hasnainmumtaz/windows-island/releases). Download the x64 ZIP and its matching `.sha256` file. Compare the checksum with `Get-FileHash -Algorithm SHA256 -LiteralPath .\Windows-Island-v0.7.0-windows-x64.zip`, adjusting the filename for your version.
 2. Exit Windows Island from its tray menu. Keep a copy of both current executables and your preferences in a separate folder.
 3. Extract **Windows Island.exe** and **island-dev.exe** together into the installation folder. Keep your `island-settings.ini`.
 4. Launch **Windows Island.exe** and confirm the version from the tray menu.
@@ -31,6 +31,6 @@ If a download fails, the current app keeps running. Check your GitHub access and
 
 Disable **Update automatically** before quitting. If the app will not open, set `auto_update=false` at the top level of `island-settings.ini` before relaunching. If the file does not exist, create it with that line.
 
-Use the [manual steps](#install-a-release-manually) with a known good version. For the release immediately before v0.6.1, use [v0.5.0](https://github.com/hasnainmumtaz/windows-island/releases/tag/v0.5.0). You can also copy both files from `.island-previous` after checking the file version. That folder holds the last automatic backup and can be older than the release you want.
+Use the [manual steps](#install-a-release-manually) with a known good version. To roll back from v0.7.0, use [v0.6.1](https://github.com/hasnainmumtaz/windows-island/releases/tag/v0.6.1). You can also copy both files from `.island-previous` after checking the file version. That folder holds the last automatic backup and can be older than the release you want.
 
 Keep automatic updates off until the fix is published. Reverting a pull request does not change installed binaries. Maintainers can [ship a recovery release](../CONTRIBUTING.md#roll-back-a-release) with a higher version.
