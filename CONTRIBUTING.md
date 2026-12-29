@@ -1,5 +1,13 @@
 # Working on Windows Island
 
+Thanks for helping improve Windows Island. A small fix to the docs, a reproducible bug or a test for a display setup we missed can all help.
+
+- [Get help or suggest a feature](SUPPORT.md). For a larger change, discuss the workflow with the maintainer before writing code.
+- [Explore the app](https://windows-island-site.vercel.app) or [start a developer integration](https://windows-island-site.vercel.app/developers).
+- [Build locally](#build-on-windows), [make an update](#make-an-update) and [check your changes](#required-checks).
+
+Please follow the [code of conduct](CODE_OF_CONDUCT.md) and [report security concerns privately](SECURITY.md). Windows Island uses the [MIT License](LICENSE).
+
 ## Build on Windows
 
 Install the stable x64 MSVC toolchain from [rustup](https://rustup.rs/) and Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. Run in PowerShell with GitHub access to this private repository.

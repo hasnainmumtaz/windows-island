@@ -11,6 +11,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/hasnainmumtaz/windows-island/releases/latest">Download for Windows x64</a></strong>
+  &nbsp; · &nbsp; <a href="https://windows-island-site.vercel.app">Website</a>
   &nbsp; · &nbsp; <a href="#quick-start">Quick start</a>
   &nbsp; · &nbsp; <a href="docs/DEVELOPERS.md">Rust SDK</a>
   &nbsp; · &nbsp; <a href="https://github.com/hasnainmumtaz/windows-island/releases">Release notes</a>
@@ -97,6 +98,12 @@ The [Rust SDK](docs/DEVELOPERS.md#publish-from-another-rust-project) lets your t
 - **ChatGPT and Skydive** provide window or control metadata. Windows Island does not read your messages, capture the screen or start the microphone. [Skydive's own permissions](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) still apply.
 - **Developer activity** travels through local Windows messages. Keep sensitive data out of activity labels. Turn off **Accept developer activities** to stop receiving them.
 
-[Build from source](CONTRIBUTING.md#build-on-windows) · [Contribute](CONTRIBUTING.md#make-an-update) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
+## Get involved
+
+Building an integration? Start with the [developer guide](https://windows-island-site.vercel.app/developers). For changes to the app, [build it on Windows](CONTRIBUTING.md#build-on-windows) and [open a pull request](CONTRIBUTING.md#make-an-update). Bug reports, test cases and documentation fixes are welcome.
+
+[Get support](SUPPORT.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Report a security issue](SECURITY.md) · [Windows CI](https://github.com/hasnainmumtaz/windows-island/actions/workflows/windows.yml)
+
+Windows Island is licensed under the [MIT License](LICENSE).
 
 Windows Island is independent of OpenAI. ChatGPT, Skydive and their marks belong to OpenAI. The activity and display examples use sample data rendered by the Windows app. The Skydive examples use captured Windows controls.

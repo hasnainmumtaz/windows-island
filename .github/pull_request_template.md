@@ -1,11 +1,14 @@
 ## Changes
 
-What changes for someone using Windows Island?
+What changes for someone using Windows Island? Link any related issue.
 
 ## Verification
 
+List the tests you ran, their results and any checks you could not run. For display changes, include the monitor count and scaling you tested.
+
 - [ ] Windows checks passed for the latest commit.
-- [ ] Tested the affected workflow. Include screenshots for visible changes.
+- [ ] Tested the affected workflow. Included cropped screenshots with sample data for visible changes.
+- [ ] Checked the diff and attachments for private data, credentials and local settings.
 
 ## Rollback
 
