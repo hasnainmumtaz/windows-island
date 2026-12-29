@@ -25,6 +25,7 @@ pub enum Action {
     ToggleChat,
     ToggleSkydive,
     ToggleDev,
+    SetStartup(bool),
     ToggleUpdates,
     CheckUpdates,
     Exit,
@@ -120,6 +121,29 @@ impl Tray {
         } else {
             w!("Show &island")
         };
+        use crate::startup::{self, State};
+        let startup_item = match startup::state() {
+            State::On => (
+                Action::SetStartup(false),
+                MF_CHECKED,
+                w!("Start with &Windows"),
+            ),
+            State::Off => (
+                Action::SetStartup(true),
+                MF_UNCHECKED,
+                w!("Start with &Windows"),
+            ),
+            State::Other => (
+                Action::Menu,
+                MF_GRAYED,
+                w!("Start with Windows (another copy)"),
+            ),
+            State::Unavailable => (
+                Action::Menu,
+                MF_GRAYED,
+                w!("Start with Windows (unavailable)"),
+            ),
+        };
         let update_label = HSTRING::from(format!(
             "v{}  ·  {}",
             env!("CARGO_PKG_VERSION"),
@@ -179,6 +203,7 @@ impl Tray {
                 w!("Accept &developer activities"),
             ),
             (Action::Menu, MF_SEPARATOR, PCWSTR::null()),
+            startup_item,
             (
                 Action::Menu,
                 MF_STRING | MF_GRAYED,
@@ -215,7 +240,7 @@ impl Tray {
                     popup.0,
                     MF_STRING | MF_GRAYED,
                     0,
-                    w!("Settings changes apply to this session only"),
+                    w!("INI preferences apply to this session only"),
                 )
                 .ok()?;
                 AppendMenuW(popup.0, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;

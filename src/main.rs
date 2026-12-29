@@ -18,6 +18,7 @@ mod presence;
 #[cfg(test)]
 mod screenshots;
 mod skydive;
+mod startup;
 mod surfaces;
 mod tray;
 mod ui;
@@ -123,6 +124,11 @@ fn run() -> Result<()> {
                         return Ok(());
                     }
                     match a {
+                        Action::SetStartup(enabled) => {
+                            if let Err(message) = startup::set(enabled) {
+                                tray.notify(message);
+                            }
+                        }
                         Action::CheckUpdates => updates.start(true),
                         Action::ToggleUpdates => {
                             app.prefs.auto_update = !app.prefs.auto_update;
