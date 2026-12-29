@@ -24,7 +24,13 @@
 2. Extract both executables into a writable folder and run **Windows Island.exe**. Keep **island-dev.exe** beside it for terminal integrations.
 3. Click the island or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. Start a focus timer to try it, or open **Activities** to see running work.
 
-The app runs without an installer, startup entry or background service. It saves preferences alongside the executables. New update packages require a publisher signature. The executables have no Windows Authenticode signature. See [updates and recovery](docs/UPDATES.md).
+The app runs without an installer or background service. It saves preferences alongside the executables. New update packages require a publisher signature. The executables have no Windows Authenticode signature. See [updates and recovery](docs/UPDATES.md).
+
+### Start with Windows
+
+Right-click the island or its tray icon and select **Start with Windows** to open it automatically when you sign in. Clear the same option to remove the entry. This applies only to your Windows account. New installations leave it off until you opt in.
+
+The checkmark reflects the registered launcher. Windows can also disable startup apps in **Settings → Apps → Startup**. In-place updates keep the same launcher path. Before moving or deleting the portable folder, clear the option in the old copy. You can turn it on again from the new location.
 
 ## Arrange your displays
 
